@@ -118,6 +118,7 @@ class AnalyzeUrl(
     private var callTimeoutMs: Long? = callTimeout
     private var urlTimeoutConfigured: Boolean = false
     private var followRedirects: Boolean? = null
+    private var unsafeTls: Boolean? = null
     private var retry: Int = 0
     private var useWebView: Boolean = false
     private var webJs: String? = null
@@ -173,6 +174,7 @@ class AnalyzeUrl(
      * 处理url
      */
     fun initUrl() {
+        unsafeTls = null
         ruleUrl = mUrl
         //执行@js,<js></js>
         analyzeJs()
@@ -288,6 +290,7 @@ class AnalyzeUrl(
                     urlTimeoutConfigured = true
                 }
                 followRedirects = option.getFollowRedirects()
+                unsafeTls = option.getIgnoreSsl()
                 dnsIp = option.getDnsIp()
                 option.getJs()?.let { jsStr ->
                     evalJS(jsStr, url)?.toString()?.let {
@@ -638,21 +641,13 @@ class AnalyzeUrl(
     private fun getClient(): OkHttpClient {
         validateDnsIpProxyCompatibility(proxy, dnsIp)
         val client = getProxyClient(proxy)
-        if (
-            readTimeoutMs == null &&
-            callTimeoutMs == null &&
-            followRedirects == null &&
-            dnsIp == null
-        ) {
-            return client
-        }
         val dnsAddresses = dnsIp?.let(::parseDnsIpAddresses)
         val targetHost = dnsAddresses?.let {
             urlNoQuery.toHttpUrlOrNull()?.host
                 ?: throw IllegalArgumentException("dnsIp requires a valid HTTP URL")
         }
         val cronetInterceptor = if (
-            urlTimeoutConfigured || followRedirects != null || dnsAddresses != null
+            urlTimeoutConfigured || followRedirects != null || dnsAddresses != null || unsafeTls == true
         ) {
             Cronet.interceptor
         } else {
@@ -666,6 +661,7 @@ class AnalyzeUrl(
             targetHost = targetHost,
             dnsAddresses = dnsAddresses,
             interceptorToRemove = cronetInterceptor,
+            unsafeTls = unsafeTls,
         )
     }
 
@@ -882,6 +878,8 @@ class AnalyzeUrl(
          * webview等待页面加载完毕的延迟时间（毫秒）
          */
         private var webViewDelayTime: Long? = null,
+        /** 仅供旧书源显式跳过本次请求的证书和主机名验证。 */
+        private var ignoreSsl: Any? = null,
     ) {
         fun setMethod(value: String?) {
             method = if (value.isNullOrBlank()) null else value
@@ -987,6 +985,14 @@ class AnalyzeUrl(
 
         fun getFollowRedirects(): Boolean? {
             return parseBooleanOption(followRedirects)
+        }
+
+        fun setIgnoreSsl(value: String?) {
+            ignoreSsl = value
+        }
+
+        fun getIgnoreSsl(): Boolean? {
+            return parseBooleanOption(ignoreSsl)
         }
 
         fun setDnsIp(value: String?) {

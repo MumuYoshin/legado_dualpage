@@ -49,6 +49,19 @@ val cookieJar by lazy {
 }
 
 val okHttpClient: OkHttpClient by lazy {
+    val dns = if (AppConfig.addressCache.isNotEmpty()) {
+        Dns { hostname -> AppConfig.addressCache[hostname] ?: Dns.SYSTEM.lookup(hostname) }
+    } else {
+        Dns.SYSTEM
+    }
+    buildBaseOkHttpClient(dns = dns, useDefaultCronet = true)
+}
+
+internal fun buildBaseOkHttpClient(
+    dns: Dns = Dns.SYSTEM,
+    cronetInterceptor: okhttp3.Interceptor? = null,
+    useDefaultCronet: Boolean = true,
+): OkHttpClient {
     val specs = arrayListOf(
         ConnectionSpec.MODERN_TLS,
         ConnectionSpec.COMPATIBLE_TLS,
@@ -60,10 +73,8 @@ val okHttpClient: OkHttpClient by lazy {
         .writeTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
-        //.cookieJar(cookieJar = cookieJar)
-        .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory, SSLHelper.unsafeTrustManager)
+        .dns(dns)
         .retryOnConnectionFailure(true)
-        .hostnameVerifier(SSLHelper.unsafeHostnameVerifier)
         .connectionSpecs(specs)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -98,19 +109,19 @@ val okHttpClient: OkHttpClient by lazy {
             }
             networkResponse
         }
-    if (AppConfig.addressCache.isNotEmpty()) {
-        builder.dns { hostname ->
-            val cachedAddress = AppConfig.addressCache[hostname]
-            cachedAddress ?: Dns.SYSTEM.lookup(hostname)
-        }
-    }
     builder.addInterceptor(HttpLogInterceptor())
     // The shared client outlives settings changes; the interceptor reads the current switch.
-    Cronet.interceptor?.let {
-        builder.addInterceptor(it)
+    if (useDefaultCronet) {
+        Cronet.interceptor?.let {
+            builder.addInterceptor(it)
+        }
+    } else {
+        cronetInterceptor?.let {
+            builder.addInterceptor(it)
+        }
     }
     builder.addInterceptor(DecompressInterceptor)
-    builder.build().apply {
+    return builder.build().apply {
         val okHttpName =
             OkHttpClient::class.java.name.removePrefix("okhttp3.").removeSuffix("Client")
         val executor = dispatcher.executorService as ThreadPoolExecutor
@@ -204,4 +215,14 @@ private fun okhttp3.Response.consecutiveProxyChallengeCount(): Int {
         current = current.priorResponse
     }
     return count
+}
+
+/** 仅用于明确选择跳过证书和主机名验证的旧书源请求，不用于共享客户端。 */
+internal fun OkHttpClient.Builder.applyUnsafeTls(
+    cronetInterceptor: okhttp3.Interceptor? = null,
+): OkHttpClient.Builder = apply {
+    // Cronet 不使用 OkHttp 的 TLS 配置。
+    cronetInterceptor?.let { interceptors().remove(it) }
+    sslSocketFactory(SSLHelper.unsafeSSLSocketFactory, SSLHelper.unsafeTrustManager)
+    hostnameVerifier(SSLHelper.unsafeHostnameVerifier)
 }

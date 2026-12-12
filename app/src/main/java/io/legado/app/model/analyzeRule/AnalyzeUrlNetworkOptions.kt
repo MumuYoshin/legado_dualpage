@@ -1,5 +1,6 @@
 package io.legado.app.model.analyzeRule
 
+import io.legado.app.help.http.applyUnsafeTls
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -91,18 +92,23 @@ internal fun buildRequestClient(
     targetHost: String?,
     dnsAddresses: List<InetAddress>?,
     interceptorToRemove: Interceptor? = null,
+    unsafeTls: Boolean? = null,
 ): OkHttpClient {
     if (
         readTimeoutMillis == null &&
         callTimeoutMillis == null &&
         followRedirects == null &&
-        dnsAddresses == null
+        dnsAddresses == null &&
+        unsafeTls != true
     ) {
         return baseClient
     }
     return baseClient.newBuilder().apply {
         if (interceptorToRemove != null) {
             interceptors().remove(interceptorToRemove)
+        }
+        if (unsafeTls == true) {
+            applyUnsafeTls(interceptorToRemove)
         }
         followRedirects?.let {
             followRedirects(it)
