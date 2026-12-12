@@ -85,6 +85,10 @@ class TextChapterLayout(
     @Volatile
     private var listener: LayoutProgressListener? = textChapter
 
+    private val layoutRevision = ChapterProvider.layoutRevision
+    private val verticalLayout = ReadBookConfig.verticalLayout
+    private val verticalMetrics = if (verticalLayout) VerticalPageLayout.currentMetrics() else null
+
     private val paddingLeft = ChapterProvider.paddingLeft
     private val paddingRight = ChapterProvider.paddingRight
     private val paddingTop = ChapterProvider.paddingTop
@@ -319,7 +323,8 @@ class TextChapterLayout(
         displayTitle: String,
         bookContent: BookContent,
     ) {
-        if (ReadBookConfig.verticalLayout) {
+        if (verticalLayout) {
+            checkNotNull(verticalMetrics) { "Missing vertical metrics for layout revision $layoutRevision" }
             val host = VerticalLayoutHost(
                 textChapter = textChapter,
                 textPages = textPages,
@@ -331,7 +336,7 @@ class TextChapterLayout(
                 listenerProvider = { listener },
                 onFinished = { onCompleted() },
             )
-            VerticalPageLayout(host, VerticalPageLayout.currentMetrics()).layoutChapter()
+            VerticalPageLayout(host, verticalMetrics).layoutChapter()
             return
         }
         val contents = bookContent.textList

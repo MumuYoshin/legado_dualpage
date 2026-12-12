@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import splitties.init.appCtx
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import androidx.core.net.toUri
 
 internal object ReviewColumnGeometry {
@@ -225,6 +226,9 @@ object ChapterProvider {
     }
 
     private var upViewSizeRunnable: Runnable? = null
+
+    private val layoutRevisionCounter = AtomicLong(0L)
+    val layoutRevision: Long get() = layoutRevisionCounter.get()
 
     @Volatile
     private var reviewCountProvider: ((Int, Int) -> Int)? = null
@@ -765,21 +769,17 @@ object ChapterProvider {
      * 更新View尺寸
      */
     fun upViewSize(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) {
-            return
-        }
-        if (width != viewWidth || height != viewHeight) {
-            if (width == viewWidth) {
-                upViewSizeRunnable = handler.postDelayed(300) {
-                    upViewSizeRunnable = null
-                    notifyViewSizeChange(width, height)
-                }
-            } else {
+        upViewSizeRunnable?.let { handler.removeCallbacks(it) }
+        upViewSizeRunnable = null
+        if (width <= 0 || height <= 0) return
+
+        if (width != viewWidth) {
+            notifyViewSizeChange(width, height)
+        } else if (height != viewHeight) {
+            upViewSizeRunnable = handler.postDelayed(300) {
+                upViewSizeRunnable = null
                 notifyViewSizeChange(width, height)
             }
-        } else if (upViewSizeRunnable != null) {
-            handler.removeCallbacks(upViewSizeRunnable!!)
-            upViewSizeRunnable = null
         }
     }
 
@@ -794,66 +794,49 @@ object ChapterProvider {
      * 更新绘制尺寸
      */
     fun upLayout() {
-        when (AppConfig.doublePageHorizontal) {
-            "0" -> doublePage = false
-            "1" -> doublePage = true
-            "2" -> {
-                doublePage = (viewWidth > viewHeight)
-                        && ReadBook.pageAnim() != 3
+        val requestedDoublePage = when (AppConfig.doublePageHorizontal) {
+            "0" -> false
+            "1" -> true
+            "2" -> viewWidth > viewHeight && ReadBook.pageAnim() != 3
+            "3" -> (viewWidth > viewHeight || appCtx.isPad) && ReadBook.pageAnim() != 3
+            else -> doublePage
+        }
+
+        if (viewWidth > 0 && viewHeight > 0) {
+            val geometry = resolvePageGeometry(
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+                requestedDoublePage = requestedDoublePage,
+                paddingLeft = ReadBookConfig.paddingLeft.dpToPx(),
+                paddingTop = ReadBookConfig.paddingTop.dpToPx(),
+                paddingRight = ReadBookConfig.paddingRight.dpToPx(),
+                paddingBottom = ReadBookConfig.paddingBottom.dpToPx(),
+                fallbackHorizontalPadding = 20.dpToPx(),
+                fallbackVerticalPadding = 5.dpToPx(),
+            )
+            doublePage = geometry.doublePage
+            paddingLeft = geometry.paddingLeft
+            paddingTop = geometry.paddingTop
+            paddingRight = geometry.paddingRight
+            paddingBottom = geometry.paddingBottom
+            visibleWidth = geometry.visibleWidth
+            visibleHeight = geometry.visibleHeight
+            visibleRight = geometry.visibleRight
+            visibleBottom = geometry.visibleBottom
+            visibleRect.set( //留余，让溢出时也显示
+                paddingLeft.toFloat() - 10,
+                paddingTop.toFloat() - 10,
+                viewWidth.toFloat(),
+                visibleBottom.toFloat() + 10f.dpToPx() //下划线最远10dp
+            )
+            if (geometry.usedFallbackPadding) {
+                AppLog.put("边距设置过大，请重新设置", toast = true)
             }
-
-            "3" -> {
-                doublePage = (viewWidth > viewHeight || appCtx.isPad)
-                        && ReadBook.pageAnim() != 3
-            }
-        }
-
-        if (viewWidth <= 0 || viewHeight <= 0) {
-            return
-        }
-
-        paddingLeft = ReadBookConfig.paddingLeft.dpToPx()
-        paddingTop = ReadBookConfig.paddingTop.dpToPx()
-        paddingRight = ReadBookConfig.paddingRight.dpToPx()
-        paddingBottom = ReadBookConfig.paddingBottom.dpToPx()
-        visibleWidth = if (doublePage) {
-            viewWidth / 2 - paddingLeft - paddingRight
         } else {
-            viewWidth - paddingLeft - paddingRight
+            doublePage = requestedDoublePage
         }
-        //留1dp画最后一行下划线
-        visibleHeight = viewHeight - paddingTop - paddingBottom
-        visibleRight = viewWidth - paddingRight
-        visibleBottom = paddingTop + visibleHeight
-
-        if (paddingLeft >= visibleRight || paddingTop >= visibleBottom) {
-            AppLog.put("边距设置过大，请重新设置", toast = true)
-            setFallbackLayout()
-        }
-
-        visibleRect.set( //留余，让溢出时也显示
-            paddingLeft.toFloat() - 10,
-            paddingTop.toFloat() - 10,
-            viewWidth.toFloat(),
-            visibleBottom.toFloat() + 10f.dpToPx() //下划线最远10dp
-        )
-
-    }
-
-    private fun setFallbackLayout() {
-        paddingLeft = 20.dpToPx()
-        paddingTop = 5.dpToPx()
-        paddingRight = 20.dpToPx()
-        paddingBottom = 5.dpToPx()
-        visibleWidth = if (doublePage) {
-            viewWidth / 2 - paddingLeft - paddingRight
-        } else {
-            viewWidth - paddingLeft - paddingRight
-        }
-        //留1dp画最后一行下划线
-        visibleHeight = viewHeight - paddingTop - paddingBottom
-        visibleRight = viewWidth - paddingRight
-        visibleBottom = paddingTop + visibleHeight
+        // upStyle() 也在最后调用此方法，每次更新只发布一个版本。
+        layoutRevisionCounter.incrementAndGet()
     }
 
     internal fun supportsVerticalFeature(paint: TextPaint, glyph: String): Boolean {
