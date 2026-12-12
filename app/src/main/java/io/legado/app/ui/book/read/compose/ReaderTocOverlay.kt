@@ -207,10 +207,7 @@ fun ReaderTocOverlay(
             TocBottomActionChip(
                 icon = Icons.Rounded.BookmarkBorder,
                 label = "書籤",
-                onClick = {
-                    onDismiss()
-                    onOpenLegacyToc()
-                },
+                onClick = onOpenLegacyToc,
                 modifier = Modifier.weight(0.9f),
             )
         }

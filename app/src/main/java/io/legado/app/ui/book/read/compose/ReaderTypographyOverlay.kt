@@ -40,6 +40,7 @@ fun ReaderTypographyOverlay(
     onParagraphSpacingChange: (Int) -> Unit,
     onPaddingHorizontalChange: (Int) -> Unit,
     onPaddingVerticalChange: (Int) -> Unit,
+    onValueChangeFinished: () -> Unit,
     onToggleVerticalLayout: (Boolean) -> Unit,
     onSelectStylePreset: (Int) -> Unit,
     onOpenLegacyStyleDialog: () -> Unit,
@@ -66,7 +67,7 @@ fun ReaderTypographyOverlay(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            TextButton(onClick = { onDismiss(); onOpenLegacyStyleDialog() }) {
+            TextButton(onClick = onOpenLegacyStyleDialog) {
                 Text("進階樣式", style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -105,6 +106,7 @@ fun ReaderTypographyOverlay(
                 value = state.textSize.toFloat(),
                 valueRange = 12f..40f,
                 onValueChange = { onTextSizeChange(it.roundToInt()) },
+                onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
                 label = "字距",
@@ -112,6 +114,7 @@ fun ReaderTypographyOverlay(
                 value = state.letterSpacing,
                 valueRange = -0.1f..0.4f,
                 onValueChange = { onLetterSpacingChange((it * 20f).roundToInt() / 20f) },
+                onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
                 label = "行距",
@@ -119,6 +122,7 @@ fun ReaderTypographyOverlay(
                 value = state.lineSpacingExtra.toFloat(),
                 valueRange = 0f..24f,
                 onValueChange = { onLineSpacingChange(it.roundToInt()) },
+                onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
                 label = "段距",
@@ -126,6 +130,7 @@ fun ReaderTypographyOverlay(
                 value = state.paragraphSpacing.toFloat(),
                 valueRange = 0f..24f,
                 onValueChange = { onParagraphSpacingChange(it.roundToInt()) },
+                onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
                 label = "左右邊距",
@@ -133,6 +138,7 @@ fun ReaderTypographyOverlay(
                 value = state.paddingHorizontal.toFloat(),
                 valueRange = 0f..48f,
                 onValueChange = { onPaddingHorizontalChange(it.roundToInt()) },
+                onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
                 label = "上下邊距",
@@ -140,6 +146,7 @@ fun ReaderTypographyOverlay(
                 value = state.paddingVertical.toFloat(),
                 valueRange = 0f..48f,
                 onValueChange = { onPaddingVerticalChange(it.roundToInt()) },
+                onValueChangeFinished = onValueChangeFinished,
             )
         }
 
@@ -171,6 +178,7 @@ private fun TypographySliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -186,6 +194,7 @@ private fun TypographySliderRow(
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             modifier = Modifier.weight(1f),
         )

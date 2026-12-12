@@ -635,6 +635,9 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (readerOverlayControllerDelegate.isInitialized()) {
+            readerOverlayController.onBookChanged()
+        }
         clearPausedParagraphViewport()
         paragraphAloudOnPause = false
         paragraphBookOnPause = null
@@ -2126,10 +2129,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         replaceActivity.launch(Intent(this, ReplaceRuleActivity::class.java))
     }
 
-    private val readerOverlayController by lazy {
+    private val readerOverlayControllerDelegate = lazy {
         ReaderOverlayController(
             composeView = binding.readerOverlayCompose,
             lifecycleScope = lifecycleScope,
+            onUpdatePageAnim = { upRecorder -> upPageAnim(upRecorder) },
             onHideReadMenuHud = {
                 if (menuLayoutIsVisible) {
                     binding.readMenu.runMenuOut()
@@ -2146,6 +2150,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             },
         )
     }
+    private val readerOverlayController by readerOverlayControllerDelegate
 
     /**
      * 打开目录
