@@ -28,10 +28,46 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+internal data class SheetDragState(
+    val heightDp: Float,
+    val overDragDownDp: Float = 0f,
+)
+
+internal fun reduceSheetVerticalDrag(
+    state: SheetDragState,
+    dragAmountDp: Float,
+    minHeightDp: Float,
+    maxHeightDp: Float,
+    canDismiss: Boolean,
+): SheetDragState {
+    // Overdrag only exists at the minimum, so upward motion pays it back before resizing.
+    val dragDp = if (canDismiss) state.overDragDownDp + dragAmountDp else dragAmountDp
+    val heightDp = state.heightDp.coerceIn(minHeightDp, maxHeightDp)
+    return SheetDragState(
+        heightDp = (heightDp - dragDp).coerceIn(minHeightDp, maxHeightDp),
+        overDragDownDp = if (canDismiss) {
+            (dragDp - (heightDp - minHeightDp)).coerceAtLeast(0f)
+        } else {
+            0f
+        },
+    )
+}
+
+internal fun shouldDismissSheetOnDragEnd(
+    state: SheetDragState,
+    velocityDownDpPerSec: Float,
+    dismissOverDragThresholdDp: Float = 32f,
+    dismissVelocityThresholdDpPerSec: Float = 900f,
+    minHeightDp: Float,
+): Boolean = state.overDragDownDp >= dismissOverDragThresholdDp ||
+    (state.heightDp <= minHeightDp + 12f && velocityDownDpPerSec >= dismissVelocityThresholdDpPerSec)
 
 /**
  * Non-modal bottom overlay sheet with stepless drag-handle resizing.
@@ -90,20 +126,37 @@ fun SteplessOverlaySheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(minHeight, effectiveMaxHeight, onDismissByDrag) {
-                        var pendingCollapse = false
+                    .pointerInput(initialHeight, minHeight, effectiveMaxHeight, onDismissByDrag) {
+                        val canDismiss = onDismissByDrag != null
+                        val velocityTracker = VelocityTracker()
+                        var dragState = SheetDragState(currentHeight.value)
+
+                        fun resetDrag() {
+                            dragState = SheetDragState(currentHeight.value)
+                            velocityTracker.resetTracking()
+                        }
+
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (pendingCollapse) {
-                                    onDismissByDrag?.invoke()
-                                }
-                                pendingCollapse = false
+                                val shouldDismiss = canDismiss && shouldDismissSheetOnDragEnd(
+                                    state = dragState,
+                                    velocityDownDpPerSec = velocityTracker.calculateVelocity().y.toDp().value,
+                                    minHeightDp = minHeight.value,
+                                )
+                                resetDrag()
+                                if (shouldDismiss) onDismissByDrag.invoke()
                             },
-                            onVerticalDrag = { _, dragAmountPx ->
-                                val deltaDp = with(density) { (-dragAmountPx).toDp() }
-                                val next = currentHeight + deltaDp
-                                pendingCollapse = onDismissByDrag != null && next < (minHeight - 32.dp)
-                                currentHeight = next.coerceIn(minHeight, effectiveMaxHeight)
+                            onDragCancel = ::resetDrag,
+                            onVerticalDrag = { change, dragAmountPx ->
+                                velocityTracker.addPointerInputChange(change)
+                                dragState = reduceSheetVerticalDrag(
+                                    state = dragState,
+                                    dragAmountDp = dragAmountPx.toDp().value,
+                                    minHeightDp = minHeight.value,
+                                    maxHeightDp = effectiveMaxHeight.value,
+                                    canDismiss = canDismiss,
+                                )
+                                currentHeight = dragState.heightDp.dp
                             },
                         )
                     }
