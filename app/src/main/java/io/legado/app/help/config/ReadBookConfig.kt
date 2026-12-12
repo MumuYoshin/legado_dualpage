@@ -14,7 +14,6 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.constant.PunctuationCompressMode
 import io.legado.app.help.DefaultData
 import io.legado.app.help.book.ResourceThemeGeneration
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -35,6 +34,8 @@ import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.resizeAndRecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import splitties.init.appCtx
 import java.io.File
 import androidx.core.graphics.drawable.toDrawable
@@ -150,6 +151,11 @@ object ReadBookConfig {
     private var underlineConfigInitialized = false
     private var normalizedUnderlineConfigRefs: List<Config> = emptyList()
     private var normalizedShareConfig: Config? = null
+    private val diskSaver = CoalescingDiskSaver(
+        submit = Dispatchers.IO.asExecutor()::execute,
+        writeAction = ::saveNow,
+        onError = { AppLog.put("保存排版配置文件出错", it) }
+    )
 
     private fun underlineConfigs(): List<Config> {
         val configs = configList.toMutableList()
@@ -305,22 +311,14 @@ object ReadBookConfig {
     }
 
     fun save() {
-        Coroutine.async {
-            saveNow()
-        }
+        diskSaver.requestSave()
     }
 
     @Synchronized
     internal fun saveNow() {
         normalizeUnderlineConfig()
-        GSON.toJson(configList).let {
-            FileUtils.delete(configFilePath)
-            FileUtils.createFileIfNotExist(configFilePath).writeText(it)
-        }
-        GSON.toJson(shareConfig).let {
-            FileUtils.delete(shareConfigFilePath)
-            FileUtils.createFileIfNotExist(shareConfigFilePath).writeText(it)
-        }
+        writeTextAtomically(File(configFilePath), GSON.toJson(configList))
+        writeTextAtomically(File(shareConfigFilePath), GSON.toJson(shareConfig))
     }
 
     fun getAllPicBgStr(): ArrayList<String> {
