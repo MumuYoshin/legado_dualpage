@@ -172,14 +172,15 @@ class JsSourceWebApiContractTest {
             .substringBefore("} else")
         assertTrue(rejectionBranch.contains("shouldCloseConnection = true"))
         assertTrue(server.contains("response.closeConnection(true)"))
-        assertTrue(server.contains("PROTECTED_SOURCE_WRITE_ROUTES"))
         assertTrue(server.contains("/deleteBookSources"))
         assertTrue(server.contains("/saveRssSource"))
-        assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken"))
         assertFalse(server.contains("WebOriginPolicy"))
-        val protectedRouteCheck = server.indexOf("uri in PROTECTED_SOURCE_WRITE_ROUTES")
-        assertTrue(protectedRouteCheck >= 0)
-        assertTrue(protectedRouteCheck < parseBodyIndex)
+        val protectedRouteCheck = server.indexOf("WebAccessPolicy.requiresTokenForPost(uri)")
+        assertTrue(protectedRouteCheck in 0 until parseBodyIndex)
+        assertTrue(
+            server.substring(protectedRouteCheck, parseBodyIndex)
+                .contains("!BookSourceController.hasValidJsSourceApiToken(session.headers)")
+        )
     }
 
     @Test
@@ -285,15 +286,17 @@ class JsSourceWebApiContractTest {
     @Test
     fun `HTTP log read routes require the source API token`() {
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val tokenCheck = server.indexOf("uri in PROTECTED_HTTP_LOG_READ_ROUTES")
+        val tokenCheck = server.indexOf("WebAccessPolicy.requiresTokenForGet(uri)")
         val logsRoute = server.indexOf("\"/getHttpLogs\" -> HttpLogController.getLogs")
         val detailRoute = server.indexOf("\"/getHttpLog\" -> HttpLogController.getLog")
 
         assertTrue(tokenCheck >= 0)
         assertTrue(logsRoute > tokenCheck)
         assertTrue(detailRoute > tokenCheck)
-        assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken(session.headers)"))
-        assertTrue(server.contains("PROTECTED_HTTP_LOG_READ_ROUTES"))
+        assertTrue(
+            server.substring(tokenCheck, minOf(logsRoute, detailRoute))
+                .contains("!BookSourceController.hasValidJsSourceApiToken(session.headers)")
+        )
         val getBranch = server.substringAfter("Method.GET ->")
             .substringBefore("else -> Unit")
         val rejectionBranch = getBranch.substringAfter("if (requestError != null)")
