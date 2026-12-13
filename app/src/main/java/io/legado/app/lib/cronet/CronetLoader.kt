@@ -4,25 +4,23 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
-import android.text.TextUtils
 import androidx.annotation.Keep
 import io.legado.app.BuildConfig
+import io.legado.app.constant.AppLog
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.Cronet
 import io.legado.app.utils.DebugLog
-import io.legado.app.utils.printOnDebug
+import kotlinx.coroutines.Dispatchers
 import org.chromium.net.CronetEngine
 import org.json.JSONObject
 import splitties.init.appCtx
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.math.BigInteger
+import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class CronetDownloadState {
     private val lock = Any()
@@ -57,56 +55,53 @@ internal class CronetDownloadState {
 @Suppress("ConstPropertyName")
 @Keep
 object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterface {
-    //https://storage.googleapis.com/chromium-cronet/android/92.0.4515.159/Release/cronet/libs/arm64-v8a/libcronet.92.0.4515.159.so
-
     private const val soVersion = BuildConfig.Cronet_Version
     private const val soName = "libcronet.$soVersion.so"
-    private val soUrl: String
-    private val soFile: File
-    private val downloadFile: File
-    private var cpuAbi: String? = null
-    private var md5: String
+    private val cpuAbi = getCpuAbi(appCtx)
+    private val soUrl = "https://storage.googleapis.com/chromium-cronet/android/" +
+        "$soVersion/Release/cronet/libs/$cpuAbi/$soName"
+    private val componentDir = appCtx.getDir("cronet", Context.MODE_PRIVATE)
+    private val soFile = File(componentDir, "$cpuAbi/$soName")
+    private val installer = try {
+        val metadata = appCtx.assets.open("cronet.json").bufferedReader().use {
+            JSONObject(it.readText())
+        }
+        require(metadata.getString("version") == soVersion) { "Cronet version mismatch" }
+        CronetBinaryInstaller(soFile, metadata.getString(cpuAbi))
+    } catch (e: Exception) {
+        AppLog.put("Cronet 校验信息无效：$soVersion / $cpuAbi", e)
+        null
+    }
+
     private val downloadState = CronetDownloadState()
     val download: Boolean
         get() = downloadState.isRunning
 
-    @Volatile
     private var cacheInstall = false
     private val installRetry = AtomicBoolean(false)
 
-    init {
-        soUrl = ("https://storage.googleapis.com/chromium-cronet/android/"
-                + soVersion + "/Release/cronet/libs/"
-                + getCpuAbi(appCtx) + "/" + soName)
-        md5 = getMd5(appCtx)
-        val dir = appCtx.getDir("cronet", Context.MODE_PRIVATE)
-        soFile = File(dir.toString() + "/" + getCpuAbi(appCtx), soName)
-        downloadFile = File(appCtx.cacheDir.toString() + "/so_download", soName)
-        DebugLog.d(javaClass.simpleName, "soName+:$soName")
-        DebugLog.d(javaClass.simpleName, "destSuccessFile:$soFile")
-        DebugLog.d(javaClass.simpleName, "tempFile:$downloadFile")
-        DebugLog.d(javaClass.simpleName, "soUrl:$soUrl")
-    }
-
-    /**
-     * 判断Cronet是否安装完成
-     */
     override fun install(): Boolean {
-        if (downloadState.isRunning) {
+        while (true) {
+            synchronized(this) {
+                // Check the state under the same lock that starts a download, but never
+                // hold that lock while waiting for the worker.
+                if (!downloadState.isRunning) {
+                    if (!cacheInstall) cacheInstall = verifyInstalled()
+                    return cacheInstall
+                }
+            }
             downloadState.awaitCompletion()
         }
-        synchronized(this) {
-            if (cacheInstall) {
-                return true
-            }
-        }
+    }
 
-        if (md5.length != 32 || !soFile.exists() || md5 != getFileMD5(soFile)) {
-            cacheInstall = false
-            return cacheInstall
+    private fun verifyInstalled(): Boolean {
+        val binary = installer ?: return false
+        return try {
+            binary.isInstalled()
+        } catch (e: Exception) {
+            AppLog.put("Cronet 文件校验失败：$soFile", e)
+            false
         }
-        cacheInstall = soFile.exists()
-        return cacheInstall
     }
 
     /** Retry one failed dynamic library install in the current process. */
@@ -126,251 +121,91 @@ object CronetLoader : CronetEngine.Builder.LibraryLoader(), Cronet.LoaderInterfa
         return installed
     }
 
-
-    /**
-     * 预加载Cronet
-     */
+    @Synchronized
     override fun preDownload() {
-        // Start the download before install() checks the state, so the first
-        // Cronet request can wait for the same task instead of racing it.
-        if (soFile.exists() && md5 == getFileMD5(soFile)) {
-            DebugLog.d(javaClass.simpleName, "So 库已存在")
-        } else {
-            download(soUrl, md5, downloadFile, soFile)
+        val binary = installer ?: return
+        if (downloadState.isRunning) return
+        // Recheck the actual file before native loading, even after a cached install().
+        cacheInstall = verifyInstalled()
+        if (cacheInstall || !downloadState.tryStart()) return
+
+        try {
+            if (soFile.exists()) {
+                AppLog.put("Cronet 本地文件未通过校验，保留原文件并重新下载：$soFile")
+            }
+            // A caller waiting for completion must not block the dispatcher doing the work.
+            Coroutine.async(executeContext = Dispatchers.IO) {
+                binary.install(::downloadTo)
+            }.onError { error ->
+                AppLog.put("Cronet 下载安装失败：$soFile", error)
+            }.invokeOnCompletion { downloadState.finish() }
+        } catch (e: Throwable) {
+            downloadState.finish()
+            throw e
         }
-        DebugLog.d(javaClass.simpleName, soName)
     }
 
-    private fun getMd5(context: Context): String {
-        return try {
-            val json = context.assets.open("cronet.json").bufferedReader().use {
-                it.readText()
+    private fun downloadTo(output: OutputStream) {
+        val connection = URL(soUrl).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            val status = connection.responseCode
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw IOException("Cronet download returned HTTP $status: $soUrl")
             }
-            JSONObject(json).optString(getCpuAbi(context), "")
-        } catch (e: java.lang.Exception) {
-            return ""
+            connection.inputStream.use { it.copyTo(output, 32 * 1024) }
+        } finally {
+            connection.disconnect()
         }
     }
 
     @SuppressLint("UnsafeDynamicallyLoadedCode")
     override fun loadLibrary(libName: String) {
-        DebugLog.d(javaClass.simpleName, "libName:$libName")
-        val start = System.currentTimeMillis()
-        @Suppress("SameParameterValue")
         try {
-            //非cronet的so调用系统方法加载
-            if (!libName.contains("cronet")) {
-                System.loadLibrary(libName)
-                return
-            }
-            //以下逻辑为cronet加载，优先加载本地，否则从远程加载
-            //首先调用系统行为进行加载
             System.loadLibrary(libName)
-            DebugLog.d(javaClass.simpleName, "load from system")
-        } catch (e: Throwable) {
-            //如果找不到，则从远程下载
-            //删除历史文件
-            // Keep only this process ABI/version after a previous component upgrade.
-            soFile.parentFile?.parentFile?.walkBottomUp()?.forEach { file ->
-                if (file.isFile && file != soFile) file.delete()
-                if (file.isDirectory && file != soFile.parentFile) file.delete()
-            }
-            //md5 = getUrlMd5(md5Url)
-            DebugLog.d(javaClass.simpleName, "soMD5:$md5")
-            if (md5.length != 32 || soUrl.isEmpty()) {
-                //如果md5或下载的url为空，则调用系统行为进行加载
-                System.loadLibrary(libName)
-                return
-            }
-            if (!soFile.exists() || !soFile.isFile) {
-                soFile.delete()
-                download(soUrl, md5, downloadFile, soFile)
+        } catch (e: UnsatisfiedLinkError) {
+            if (libName.contains("cronet") && installer != null) {
+                preDownload()
                 downloadState.awaitCompletion()
                 if (install()) {
                     System.load(soFile.absolutePath)
+                    deleteHistoryFiles()
                     return
                 }
-                //如果文件不存在或不是文件，则调用系统行为进行加载
-                System.loadLibrary(libName)
-                return
             }
-            if (soFile.exists()) {
-                //如果文件存在，则校验md5值
-                val fileMD5 = getFileMD5(soFile)
-                if (fileMD5 != null && fileMD5.equals(md5, ignoreCase = true)) {
-                    //md5值一样，则加载
-                    System.load(soFile.absolutePath)
-                    DebugLog.d(javaClass.simpleName, "load from:$soFile")
-                    return
+            throw e
+        }
+    }
+
+    // Keep the previous ABI/version until the replacement has actually loaded.
+    private fun deleteHistoryFiles() {
+        val legacyCache = File(appCtx.cacheDir, "so_download")
+        for (dir in listOf(componentDir, legacyCache)) {
+            dir.walkBottomUp().onFail { file, error ->
+                AppLog.put("Cronet 无法读取目录：$file", error)
+            }.forEach { file ->
+                val oldLibrary = file.isFile && file != soFile &&
+                    file.name.startsWith("libcronet.") && file.name.endsWith(".so")
+                val emptyDir = file.isDirectory && file != dir && file != soFile.parentFile &&
+                    file.list()?.isEmpty() == true
+                if ((oldLibrary || emptyDir) && !file.delete()) {
+                    AppLog.put("Cronet 无法清理历史文件：$file")
                 }
-                //md5不一样则删除
-                soFile.delete()
             }
-            //不存在则下载
-            download(soUrl, md5, downloadFile, soFile)
-            downloadState.awaitCompletion()
-            if (install()) {
-                System.load(soFile.absolutePath)
-                return
-            }
-            //使用系统加载方法
-            System.loadLibrary(libName)
-        } finally {
-            DebugLog.d(javaClass.simpleName, "time:" + (System.currentTimeMillis() - start))
         }
     }
 
     @SuppressLint("DiscouragedPrivateApi")
-    private fun getCpuAbi(context: Context): String? {
-        if (cpuAbi != null) {
-            return cpuAbi
-        }
-        // 5.0以上Application才有primaryCpuAbi字段
+    private fun getCpuAbi(context: Context): String {
         try {
-            val appInfo = context.applicationInfo
             val abiField = ApplicationInfo::class.java.getDeclaredField("primaryCpuAbi")
             abiField.isAccessible = true
-            cpuAbi = abiField.get(appInfo) as String?
+            val abi = abiField.get(context.applicationInfo) as String?
+            if (!abi.isNullOrEmpty()) return abi
         } catch (e: Exception) {
-            e.printOnDebug()
+            DebugLog.w(javaClass.simpleName, "Cannot read primaryCpuAbi; using supported ABI", e)
         }
-        if (TextUtils.isEmpty(cpuAbi)) {
-            cpuAbi = Build.SUPPORTED_ABIS[0]
-        }
-        return cpuAbi
+        return Build.SUPPORTED_ABIS.first()
     }
-
-
-    /**
-     * 删除历史文件
-     */
-    private fun deleteHistoryFile(dir: File?, currentFile: File?) {
-        dir?.listFiles()?.forEach { file ->
-            if (file.exists() && (currentFile == null || file.absolutePath != currentFile.absolutePath)) {
-                val deleted = file.delete()
-                DebugLog.d(javaClass.simpleName, "delete file: $file result: $deleted")
-                if (!deleted) {
-                    file.deleteOnExit()
-                }
-            }
-        }
-    }
-
-    /**
-     * 下载文件
-     */
-    private fun downloadFileIfNotExist(url: String, destFile: File): Boolean {
-        if (destFile.exists()) {
-            return true
-        }
-        var connection: HttpURLConnection? = null
-        try {
-            connection = URL(url).openConnection() as HttpURLConnection
-            destFile.parentFile?.mkdirs()
-            connection.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, 32768)
-                }
-            }
-            return true
-        } catch (e: Throwable) {
-            e.printOnDebug()
-            if (destFile.exists() && !destFile.delete()) {
-                destFile.deleteOnExit()
-            }
-        } finally {
-            connection?.disconnect()
-        }
-        return false
-    }
-
-    /**
-     * 下载并拷贝文件
-     */
-    @Suppress("SameParameterValue")
-    @Synchronized
-    private fun download(
-        url: String,
-        md5: String?,
-        downloadTempFile: File,
-        destSuccessFile: File
-    ) {
-        if (!downloadState.tryStart()) {
-            return
-        }
-
-        Coroutine.async {
-            try {
-                val result = downloadFileIfNotExist(url, downloadTempFile)
-                DebugLog.d(javaClass.simpleName, "download result:$result")
-                if (!result) {
-                    return@async
-                }
-                val fileMD5 = getFileMD5(downloadTempFile)
-                if (md5 != null && !md5.equals(fileMD5, ignoreCase = true)) {
-                    if (!downloadTempFile.delete()) {
-                        downloadTempFile.deleteOnExit()
-                    }
-                    return@async
-                }
-                DebugLog.d(javaClass.simpleName, "download success, copy to $destSuccessFile")
-                if (copyFile(downloadTempFile, destSuccessFile)) {
-                    cacheInstall = false
-                }
-                deleteHistoryFile(downloadTempFile.parentFile, null)
-            } finally {
-                downloadState.finish()
-            }
-        }
-    }
-
-    /**
-     * 拷贝文件
-     */
-    private fun copyFile(source: File, dest: File): Boolean {
-        if (!source.exists() || !source.isFile) {
-            return false
-        }
-        if (source.absolutePath == dest.absolutePath) {
-            return true
-        }
-        val parent = dest.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
-        try {
-            FileInputStream(source).use { input ->
-                FileOutputStream(dest, false).use { output ->
-                    input.copyTo(output, 1024 * 512)
-                }
-            }
-            return true
-        } catch (e: Exception) {
-            e.printOnDebug()
-        }
-        return false
-    }
-
-    /**
-     * 获得文件md5
-     */
-    private fun getFileMD5(file: File): String? {
-        try {
-            val md5 = MessageDigest.getInstance("MD5")
-            val buffer = ByteArray(1024)
-            FileInputStream(file).use { input ->
-                var numRead: Int
-                while (input.read(buffer).also { numRead = it } > 0) {
-                    md5.update(buffer, 0, numRead)
-                }
-            }
-            return String.format("%032x", BigInteger(1, md5.digest())).lowercase()
-        } catch (e: Exception) {
-            e.printOnDebug()
-        } catch (e: OutOfMemoryError) {
-            e.printOnDebug()
-        }
-        return null
-    }
-
 }
