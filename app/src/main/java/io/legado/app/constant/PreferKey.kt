@@ -28,6 +28,7 @@ object PreferKey {
     const val showBooknameLayout = "showBooknameLayout"
     const val bookshelfMargin = "bookshelfMargin"
     const val bookGroupStyle = "bookGroupStyle"
+    const val composeReaderOverlay = "composeReaderOverlay"
     const val useDefaultCover = "useDefaultCover"
     const val loadCoverOnlyWifi = "loadCoverOnlyWifi"
     const val coverShowName = "coverShowName"

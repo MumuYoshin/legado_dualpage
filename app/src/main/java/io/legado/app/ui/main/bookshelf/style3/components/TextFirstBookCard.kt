@@ -38,10 +38,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.R
 import io.legado.app.ui.main.bookshelf.style3.BookShelfCardUi
 import io.legado.app.ui.main.bookshelf.style3.cover.LegadoBookCoverThumbnail
 
@@ -109,7 +111,7 @@ fun TextFirstBookCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "詳情",
+                        text = stringResource(R.string.thumb_book_details),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -203,13 +205,13 @@ fun TextFirstBookCard(
                     if (book.isUpdateError) {
                         Icon(
                             imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.thumb_book_update_error),
                             tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                             modifier = Modifier.size(16.dp),
                         )
                     }
                     if (book.unreadCount > 0) {
-                        val badgeText = if (book.unreadCount > 999) "+999" else "+${book.unreadCount}"
+                        val badgeText = if (book.unreadCount > 999) "999+" else "+${book.unreadCount}"
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
@@ -239,7 +241,9 @@ fun TextFirstBookCard(
                                 } else {
                                     Icons.Rounded.RadioButtonUnchecked
                                 },
-                                contentDescription = if (isSelected) "已選取" else "未選取",
+                                contentDescription = stringResource(
+                                    if (isSelected) R.string.thumb_book_selected else R.string.thumb_book_unselected,
+                                ),
                                 tint = if (isSelected) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
@@ -254,7 +258,7 @@ fun TextFirstBookCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "詳情",
+                                    contentDescription = stringResource(R.string.thumb_book_details),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.size(18.dp),
                                 )

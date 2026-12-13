@@ -60,10 +60,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.legado.app.R
 import io.legado.app.ui.compose.components.SteplessOverlaySheet
 import io.legado.app.ui.main.bookshelf.style3.BookGroupChipUi
 import io.legado.app.ui.main.bookshelf.style3.BookshelfOverlay
@@ -100,6 +102,7 @@ fun BookshelfOverlaySlot(
     onOpenStylePrefs: () -> Unit,
     onToggleLeftHanded: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
+    onToggleComposeReaderOverlay: (Boolean) -> Unit,
     onSelectWideDockAlignment: (WideDockAlignment) -> Unit,
     onSelectWideGridColumns: (Int) -> Unit,
     onSelectAll: () -> Unit,
@@ -199,10 +202,12 @@ fun BookshelfOverlaySlot(
                 StylePrefsOverlay(
                     isLeftHanded = uiState.isLeftHanded,
                     amoledPureBlack = uiState.amoledPureBlack,
+                    composeReaderOverlayEnabled = uiState.composeReaderOverlayEnabled,
                     wideDockAlignment = uiState.wideDockAlignment,
                     wideGridColumns = uiState.wideGridColumns,
                     onToggleLeftHanded = onToggleLeftHanded,
                     onToggleAmoledBlack = onToggleAmoledBlack,
+                    onToggleComposeReaderOverlay = onToggleComposeReaderOverlay,
                     onSelectWideDockAlignment = onSelectWideDockAlignment,
                     onSelectWideGridColumns = onSelectWideGridColumns,
                     onDismiss = onDismiss,
@@ -221,16 +226,6 @@ private fun GroupFilterOverlay(
     onOpenGroupManage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // Strictly decoupled local input state for filtering groups (never shares state with book search)
-    var groupFilterKeyword by remember { mutableStateOf("") }
-    val filteredGroups = remember(groups, groupFilterKeyword) {
-        if (groupFilterKeyword.isBlank()) {
-            groups
-        } else {
-            groups.filter { it.name.contains(groupFilterKeyword.trim(), ignoreCase = true) }
-        }
-    }
-
     SteplessOverlaySheet(
         initialHeight = 290.dp,
         minHeight = 128.dp,
@@ -245,12 +240,15 @@ private fun GroupFilterOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "分組與快速篩選",
+                text = stringResource(R.string.thumb_group_and_filter),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             TextButton(onClick = { onDismiss(); onOpenGroupManage() }) {
-                Text(text = "管理分組", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = stringResource(R.string.thumb_manage_groups),
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
 
@@ -263,7 +261,7 @@ private fun GroupFilterOverlay(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(
-                items = filteredGroups.chunked(3),
+                items = groups.chunked(3),
                 key = { row -> row.joinToString("_") { it.groupId.toString() } },
             ) { rowGroups ->
                 Row(
@@ -308,28 +306,28 @@ private fun GroupFilterOverlay(
                 FilterChip(
                     selected = activeQuickFilter == QuickFilter.ALL,
                     onClick = { onSelectQuickFilter(QuickFilter.ALL) },
-                    label = { Text("全部狀態") },
+                    label = { Text(stringResource(R.string.thumb_filter_all)) },
                 )
             }
             item {
                 FilterChip(
                     selected = activeQuickFilter == QuickFilter.UNREAD,
                     onClick = { onSelectQuickFilter(QuickFilter.UNREAD) },
-                    label = { Text("有未讀") },
+                    label = { Text(stringResource(R.string.thumb_filter_unread)) },
                 )
             }
             item {
                 FilterChip(
                     selected = activeQuickFilter == QuickFilter.LOCAL,
                     onClick = { onSelectQuickFilter(QuickFilter.LOCAL) },
-                    label = { Text("本地書") },
+                    label = { Text(stringResource(R.string.thumb_filter_local)) },
                 )
             }
             item {
                 FilterChip(
                     selected = activeQuickFilter == QuickFilter.UPDATE_ERROR,
                     onClick = { onSelectQuickFilter(QuickFilter.UPDATE_ERROR) },
-                    label = { Text("更新異常") },
+                    label = { Text(stringResource(R.string.thumb_filter_update_error)) },
                 )
             }
         }
@@ -363,7 +361,7 @@ private fun InvertedSearchOverlay(
         ) {
             items(
                 items = history.asReversed(),
-                key = { it },
+                key = { "history_$it" },
             ) { item ->
                 Row(
                     modifier = Modifier
@@ -397,12 +395,15 @@ private fun InvertedSearchOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "最近搜尋（最新在最下）",
+                            text = stringResource(R.string.thumb_recent_search_header),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         TextButton(onClick = onClearHistory) {
-                            Text("清空", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                stringResource(R.string.thumb_clear),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
                 }
@@ -423,7 +424,7 @@ private fun InvertedSearchOverlay(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 shape = CircleShape,
-                placeholder = { Text("篩選書櫃書名或作者…") },
+                placeholder = { Text(stringResource(R.string.thumb_search_shelf_placeholder)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -436,7 +437,7 @@ private fun InvertedSearchOverlay(
                         IconButton(onClick = { onQueryChange("") }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "清除",
+                                contentDescription = stringResource(R.string.thumb_clear),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -464,10 +465,13 @@ private fun InvertedSearchOverlay(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Public,
-                        contentDescription = "全站搜書",
+                        contentDescription = stringResource(R.string.thumb_global_search),
                         modifier = Modifier.size(18.dp),
                     )
-                    Text("全站", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        stringResource(R.string.thumb_global_search_short),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         }
@@ -495,27 +499,27 @@ private fun FabFanOutMenu(
     ) {
         FanOutMenuItem(
             icon = Icons.Rounded.Tune,
-            label = "書櫃樣式設定",
+            label = stringResource(R.string.thumb_bookshelf_config),
             onClick = onOpenBookshelfConfig,
         )
         FanOutMenuItem(
             icon = Icons.Rounded.Tune,
-            label = "單手與純黑偏好",
+            label = stringResource(R.string.thumb_style_prefs),
             onClick = onOpenStylePrefs,
         )
         FanOutMenuItem(
             icon = Icons.Rounded.Checklist,
-            label = "多選管理",
+            label = stringResource(R.string.thumb_multi_select),
             onClick = onEnterSelectionMode,
         )
         FanOutMenuItem(
             icon = Icons.Rounded.FileOpen,
-            label = "匯入本地書",
+            label = stringResource(R.string.thumb_import_local),
             onClick = onOpenLocalImport,
         )
         FanOutMenuItem(
             icon = Icons.Rounded.Public,
-            label = "全站搜書",
+            label = stringResource(R.string.thumb_global_search),
             onClick = onOpenGlobalSearch,
             emphasized = true,
         )
@@ -545,13 +549,15 @@ private fun BatchGroupPickerOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "移至分組（$selectedCount 本）",
+                text = stringResource(R.string.thumb_batch_move_title, selectedCount),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             TextButton(onClick = { onApplyMask(selectedMask) }) {
                 Text(
-                    text = if (selectedMask == 0L) "移出分組" else "套用分組",
+                    text = stringResource(
+                        if (selectedMask == 0L) R.string.thumb_batch_ungroup else R.string.thumb_batch_apply_group,
+                    ),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -559,7 +565,7 @@ private fun BatchGroupPickerOverlay(
 
         if (groups.isEmpty()) {
             Text(
-                text = "尚未建立自訂分組",
+                text = stringResource(R.string.thumb_no_custom_groups),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
@@ -615,10 +621,12 @@ private fun BatchGroupPickerOverlay(
 private fun StylePrefsOverlay(
     isLeftHanded: Boolean,
     amoledPureBlack: Boolean,
+    composeReaderOverlayEnabled: Boolean,
     wideDockAlignment: WideDockAlignment,
     wideGridColumns: Int,
     onToggleLeftHanded: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
+    onToggleComposeReaderOverlay: (Boolean) -> Unit,
     onSelectWideDockAlignment: (WideDockAlignment) -> Unit,
     onSelectWideGridColumns: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -643,12 +651,16 @@ private fun StylePrefsOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "單手與外觀偏好",
+                    text = stringResource(R.string.thumb_prefs_title),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "關閉", modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.thumb_close),
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
             Row(
@@ -658,16 +670,40 @@ private fun StylePrefsOverlay(
                 FilterChip(
                     selected = isLeftHanded,
                     onClick = { onToggleLeftHanded(!isLeftHanded) },
-                    label = { Text("左手鏡像模式", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = {
+                        Text(
+                            stringResource(R.string.thumb_left_handed_mode),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 FilterChip(
                     selected = amoledPureBlack,
                     onClick = { onToggleAmoledBlack(!amoledPureBlack) },
-                    label = { Text("AMOLED 純黑", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = {
+                        Text(
+                            stringResource(R.string.thumb_amoled_pure_black),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
+            FilterChip(
+                selected = composeReaderOverlayEnabled,
+                onClick = { onToggleComposeReaderOverlay(!composeReaderOverlayEnabled) },
+                label = {
+                    Text(
+                        stringResource(R.string.thumb_reader_compose_overlay),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
@@ -678,12 +714,12 @@ private fun StylePrefsOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "寬螢幕底欄停靠",
+                    text = stringResource(R.string.thumb_wide_dock_alignment),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "置中時 + 鈕在右",
+                    text = stringResource(R.string.thumb_wide_dock_center_hint),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -693,14 +729,14 @@ private fun StylePrefsOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
-                    WideDockAlignment.LEFT to "靠左",
-                    WideDockAlignment.CENTER to "置中",
-                    WideDockAlignment.RIGHT to "靠右",
-                ).forEach { (alignment, label) ->
+                    WideDockAlignment.LEFT to R.string.thumb_dock_left,
+                    WideDockAlignment.CENTER to R.string.thumb_dock_center,
+                    WideDockAlignment.RIGHT to R.string.thumb_dock_right,
+                ).forEach { (alignment, labelRes) ->
                     FilterChip(
                         selected = wideDockAlignment == alignment,
                         onClick = { onSelectWideDockAlignment(alignment) },
-                        label = { Text(label, maxLines = 1) },
+                        label = { Text(stringResource(labelRes), maxLines = 1) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -713,12 +749,12 @@ private fun StylePrefsOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "寬螢幕書架欄數",
+                    text = stringResource(R.string.thumb_wide_grid_columns),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "預設 3 欄，最高 5 欄",
+                    text = stringResource(R.string.thumb_wide_grid_columns_hint),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -731,7 +767,7 @@ private fun StylePrefsOverlay(
                     FilterChip(
                         selected = wideGridColumns == cols,
                         onClick = { onSelectWideGridColumns(cols) },
-                        label = { Text("${cols} 欄", maxLines = 1) },
+                        label = { Text(stringResource(R.string.thumb_wide_grid_col_item, cols), maxLines = 1) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -811,19 +847,31 @@ private fun BatchActionOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "已選取 $selectedCount 本書",
+                    text = stringResource(R.string.thumb_batch_selected_count, selectedCount),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = onSelectAll, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.SelectAll, contentDescription = "全選", modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.SelectAll,
+                            contentDescription = stringResource(R.string.thumb_select_all),
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                     IconButton(onClick = onInvertSelection, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.FlipToBack, contentDescription = "反選", modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.FlipToBack,
+                            contentDescription = stringResource(R.string.thumb_invert_selection),
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                     IconButton(onClick = onExitSelectionMode, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "退出多選", modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.thumb_exit_selection),
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
@@ -835,25 +883,25 @@ private fun BatchActionOverlay(
                 ) {
                     BatchActionChip(
                         icon = Icons.Rounded.FolderOpen,
-                        label = "分組",
+                        label = stringResource(R.string.thumb_action_group),
                         onClick = onBatchMoveGroup,
                         modifier = Modifier.weight(1f),
                     )
                     BatchActionChip(
                         icon = Icons.Rounded.DoneAll,
-                        label = "已讀",
+                        label = stringResource(R.string.thumb_action_mark_read),
                         onClick = onBatchMarkRead,
                         modifier = Modifier.weight(1f),
                     )
                     BatchActionChip(
                         icon = Icons.Rounded.Refresh,
-                        label = "更新",
+                        label = stringResource(R.string.thumb_action_refresh),
                         onClick = onBatchRefresh,
                         modifier = Modifier.weight(1f),
                     )
                     BatchActionChip(
                         icon = Icons.Rounded.DeleteOutline,
-                        label = "刪除",
+                        label = stringResource(R.string.thumb_action_delete),
                         onClick = onBatchDelete,
                         isDestructive = true,
                         modifier = Modifier.weight(1f),

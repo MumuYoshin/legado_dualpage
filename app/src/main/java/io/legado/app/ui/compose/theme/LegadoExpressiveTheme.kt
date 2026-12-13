@@ -13,6 +13,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -80,6 +81,8 @@ private val ExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp),
 )
 
+val LocalLegadoDarkTheme = staticCompositionLocalOf { false }
+
 /**
  * Minimal official Material 3 Expressive theme for the Library layer
  * (Bookshelf / Discovery / Settings).
@@ -128,7 +131,10 @@ fun LegadoExpressiveTheme(
         )
     }
 
-    CompositionLocalProvider(LocalSameHueColors provides sameHueColors) {
+    CompositionLocalProvider(
+        LocalSameHueColors provides sameHueColors,
+        LocalLegadoDarkTheme provides darkTheme,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             shapes = ExpressiveShapes,

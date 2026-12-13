@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,9 +45,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.legado.app.R
 import io.legado.app.ui.compose.theme.LocalSameHueColors
 import io.legado.app.ui.main.bookshelf.style3.BookshelfOverlay
 import io.legado.app.ui.main.bookshelf.style3.MainTabDestination
@@ -71,6 +74,8 @@ fun BottomNavigationHub(
     hasActiveSearchQuery: Boolean,
     activeOverlay: BookshelfOverlay,
     isLeftHanded: Boolean,
+    showDiscoveryTab: Boolean,
+    showRssTab: Boolean,
     isRefreshing: Boolean,
     isSelectionMode: Boolean,
     selectedCount: Int,
@@ -101,25 +106,39 @@ fun BottomNavigationHub(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val settingsLabel = stringResource(R.string.thumb_nav_settings)
+                val exploreLabel = stringResource(R.string.thumb_nav_explore)
+                val rssLabel = stringResource(R.string.thumb_nav_rss)
+                val bookshelfFallback = stringResource(R.string.thumb_nav_bookshelf)
+                val searchLabel = stringResource(R.string.thumb_nav_search_shelf)
+
                 val settingsButton: @Composable () -> Unit = {
                     HubIconButton(
                         icon = Icons.Rounded.Settings,
-                        contentDescription = "設定",
+                        contentDescription = settingsLabel,
                         highlighted = false,
                         onClick = { onSwitchTab(MainTabDestination.SETTINGS) },
+                    )
+                }
+                val rssButton: @Composable () -> Unit = {
+                    HubIconButton(
+                        icon = Icons.Rounded.RssFeed,
+                        contentDescription = rssLabel,
+                        highlighted = false,
+                        onClick = { onSwitchTab(MainTabDestination.RSS) },
                     )
                 }
                 val exploreButton: @Composable () -> Unit = {
                     HubIconButton(
                         icon = Icons.Rounded.Explore,
-                        contentDescription = "發現",
+                        contentDescription = exploreLabel,
                         highlighted = false,
                         onClick = { onSwitchTab(MainTabDestination.EXPLORE) },
                     )
                 }
                 val bookshelfPill: @Composable (Modifier) -> Unit = { itemMod ->
                     HubBookshelfPill(
-                        label = bookshelfLabel.ifBlank { "書架" },
+                        label = bookshelfLabel.ifBlank { bookshelfFallback },
                         chevronExpanded = isGroupSheetOpen,
                         showFilterDot = hasActiveFilterOrGroup,
                         onClick = {
@@ -132,7 +151,7 @@ fun BottomNavigationHub(
                 val searchButton: @Composable () -> Unit = {
                     HubIconButton(
                         icon = Icons.Rounded.Search,
-                        contentDescription = "書櫃搜尋",
+                        contentDescription = searchLabel,
                         highlighted = isSearchActive,
                         showDot = hasActiveSearchQuery,
                         onClick = {
@@ -142,15 +161,18 @@ fun BottomNavigationHub(
                     )
                 }
 
-                // Place highest-frequency 書架▾ & 🔍 closest to the FAB side
+                // Place highest-frequency Bookshelf & Search closest to the FAB side;
+                // dynamically reflect MainNavigationModel visibility (Explore / RSS).
                 if (isLeftHanded) {
                     searchButton()
                     bookshelfPill(Modifier.weight(1f))
-                    exploreButton()
+                    if (showDiscoveryTab) exploreButton()
+                    if (showRssTab) rssButton()
                     settingsButton()
                 } else {
                     settingsButton()
-                    exploreButton()
+                    if (showRssTab) rssButton()
+                    if (showDiscoveryTab) exploreButton()
                     bookshelfPill(Modifier.weight(1f))
                     searchButton()
                 }
@@ -223,7 +245,9 @@ fun BottomNavigationHub(
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = if (isFabMenuOpen) "關閉動作選單" else "展開動作選單",
+                                contentDescription = stringResource(
+                                    if (isFabMenuOpen) R.string.thumb_fab_close_menu else R.string.thumb_fab_open_menu,
+                                ),
                                 modifier = Modifier
                                     .size(26.dp)
                                     .rotate(fabRotation),

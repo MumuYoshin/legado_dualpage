@@ -339,6 +339,26 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.bookGroupStyle, value)
         }
 
+    val isThumbFirstBookshelf: Boolean
+        get() = io.legado.app.ui.compose.ExpressiveUiPolicy.isThumbFirstBookshelf(bookGroupStyle)
+
+    var isComposeReaderOverlayEnabled: Boolean
+        get() {
+            val prefs = appCtx.defaultSharedPreferences
+            val explicit = if (prefs.contains(PreferKey.composeReaderOverlay)) {
+                prefs.getBoolean(PreferKey.composeReaderOverlay, false)
+            } else {
+                null
+            }
+            return io.legado.app.ui.compose.ExpressiveUiPolicy.isComposeReaderOverlayEnabled(
+                bookGroupStyle = bookGroupStyle,
+                explicitPreference = explicit,
+            )
+        }
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.composeReaderOverlay, value)
+        }
+
     var bookshelfLayout: Int
         get() = appCtx.getPrefInt(PreferKey.bookshelfLayout, 0)
         set(value) {

@@ -107,6 +107,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val fragmentMap = hashMapOf<Int, Fragment>()
     private var bottomMenuCount = 4
     private val EXIT_INTERVAL = 2000L
+    private var visibleTabs: List<MainNavTab> =
+        MainNavigationModel.buildVisibleTabs(AppConfig.showDiscovery, AppConfig.showRSS)
     private val realPositions = arrayOf(idBookshelf, idExplore, idRss, idMy)
     private val menuIdToSlot = linkedMapOf(
         R.id.menu_bookshelf to "bookshelf",
@@ -500,19 +502,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             menu.findItem(R.id.menu_discovery).isVisible = showDiscovery
             menu.findItem(R.id.menu_rss).isVisible = showRss
         }
-        var index = 0
-        if (showDiscovery) {
-            index++
-            realPositions[index] = idExplore
+        visibleTabs = MainNavigationModel.buildVisibleTabs(showDiscovery, showRss)
+        visibleTabs.forEach { tab ->
+            realPositions[tab.pageIndex] = tab.fragmentSlotId
         }
-        if (showRss) {
-            index++
-            realPositions[index] = idRss
-        }
-        index++
-        realPositions[index] = idMy
-        bottomMenuCount = index + 1
+        bottomMenuCount = visibleTabs.size
         adapter.notifyDataSetChanged()
+        (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.syncNavigationConfig()
     }
 
     private fun scheduleSourceSharePassphraseRead(delayMillis: Long) {
@@ -632,20 +628,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     fun switchToMainTab(destination: MainTabDestination) {
-        val targetId = when (destination) {
-            MainTabDestination.BOOKSHELF -> idBookshelf
-            MainTabDestination.EXPLORE -> idExplore
-            MainTabDestination.RSS -> idRss
-            MainTabDestination.SETTINGS -> idMy
-        }
-        val index = realPositions.indexOf(targetId)
-        if (index in 0 until bottomMenuCount) {
+        val index = MainNavigationModel.resolvePageIndex(visibleTabs, destination)
+        if (index != null && index in 0 until bottomMenuCount) {
             binding.viewPagerMain.setCurrentItem(index, false)
         }
     }
 
     private fun syncBookshelf3Chrome(position: Int) {
-        val isThumbFirstBookshelf = AppConfig.bookGroupStyle == 2 && position == 0
+        val isThumbFirstBookshelf = AppConfig.isThumbFirstBookshelf && position == 0
         binding.viewPagerMain.swipeEnabled = !isThumbFirstBookshelf
         binding.bottomNavigationView.visibility =
             if (isThumbFirstBookshelf) android.view.View.GONE else android.view.View.VISIBLE

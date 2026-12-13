@@ -18,8 +18,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.legado.app.R
 import io.legado.app.ui.compose.components.SteplessOverlaySheet
 import kotlin.math.roundToInt
 
@@ -63,12 +65,15 @@ fun ReaderTypographyOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "排版與版面調參",
+                text = stringResource(R.string.reader_overlay_typography_title),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             TextButton(onClick = onOpenLegacyStyleDialog) {
-                Text("進階樣式", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    stringResource(R.string.reader_overlay_advanced_style),
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
 
@@ -88,20 +93,20 @@ fun ReaderTypographyOverlay(
                 FilterChip(
                     selected = !state.verticalLayout,
                     onClick = { if (state.verticalLayout) onToggleVerticalLayout(false) },
-                    label = { Text("橫排閱讀") },
+                    label = { Text(stringResource(R.string.reader_overlay_horizontal)) },
                     modifier = Modifier.weight(1f),
                 )
                 FilterChip(
                     selected = state.verticalLayout,
                     onClick = { if (!state.verticalLayout) onToggleVerticalLayout(true) },
-                    label = { Text("傳統直排 (vertical-rl)") },
+                    label = { Text(stringResource(R.string.reader_overlay_vertical)) },
                     modifier = Modifier.weight(1f),
                 )
             }
 
             // Typography sliders (live re-layout)
             TypographySliderRow(
-                label = "字號",
+                label = stringResource(R.string.reader_overlay_text_size),
                 valueLabel = "${state.textSize}",
                 value = state.textSize.toFloat(),
                 valueRange = 12f..40f,
@@ -109,7 +114,7 @@ fun ReaderTypographyOverlay(
                 onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
-                label = "字距",
+                label = stringResource(R.string.reader_overlay_letter_spacing),
                 valueLabel = String.format("%.2f", state.letterSpacing),
                 value = state.letterSpacing,
                 valueRange = -0.1f..0.4f,
@@ -117,7 +122,7 @@ fun ReaderTypographyOverlay(
                 onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
-                label = "行距",
+                label = stringResource(R.string.reader_overlay_line_spacing),
                 valueLabel = "${state.lineSpacingExtra}",
                 value = state.lineSpacingExtra.toFloat(),
                 valueRange = 0f..24f,
@@ -125,7 +130,7 @@ fun ReaderTypographyOverlay(
                 onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
-                label = "段距",
+                label = stringResource(R.string.reader_overlay_paragraph_spacing),
                 valueLabel = "${state.paragraphSpacing}",
                 value = state.paragraphSpacing.toFloat(),
                 valueRange = 0f..24f,
@@ -133,7 +138,7 @@ fun ReaderTypographyOverlay(
                 onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
-                label = "左右邊距",
+                label = stringResource(R.string.reader_overlay_padding_h),
                 valueLabel = "${state.paddingHorizontal}dp",
                 value = state.paddingHorizontal.toFloat(),
                 valueRange = 0f..48f,
@@ -141,7 +146,7 @@ fun ReaderTypographyOverlay(
                 onValueChangeFinished = onValueChangeFinished,
             )
             TypographySliderRow(
-                label = "上下邊距",
+                label = stringResource(R.string.reader_overlay_padding_v),
                 valueLabel = "${state.paddingVertical}dp",
                 value = state.paddingVertical.toFloat(),
                 valueRange = 0f..48f,

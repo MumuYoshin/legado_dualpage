@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.putPrefBoolean
@@ -35,6 +36,9 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
         UiControlState(
             isLeftHanded = application.getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
             amoledPureBlack = application.getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            composeReaderOverlayEnabled = AppConfig.isComposeReaderOverlayEnabled,
+            showDiscoveryTab = AppConfig.showDiscovery,
+            showRssTab = AppConfig.showRSS,
             wideDockAlignment = WideDockAlignment.fromPrefValue(
                 application.getPrefInt(
                     PREF_THUMB_FIRST_WIDE_DOCK_ALIGNMENT,
@@ -135,6 +139,21 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
     fun setAmoledPureBlack(enabled: Boolean) {
         getApplication<Application>().putPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, enabled)
         controlState.update { it.copy(amoledPureBlack = enabled) }
+    }
+
+    fun setComposeReaderOverlayEnabled(enabled: Boolean) {
+        AppConfig.isComposeReaderOverlayEnabled = enabled
+        controlState.update { it.copy(composeReaderOverlayEnabled = enabled) }
+    }
+
+    fun syncNavigationConfig() {
+        controlState.update {
+            it.copy(
+                showDiscoveryTab = AppConfig.showDiscovery,
+                showRssTab = AppConfig.showRSS,
+                composeReaderOverlayEnabled = AppConfig.isComposeReaderOverlayEnabled,
+            )
+        }
     }
 
     fun setWideDockAlignment(alignment: WideDockAlignment) {

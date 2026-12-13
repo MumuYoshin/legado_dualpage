@@ -125,6 +125,7 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
                         },
                         onToggleLeftHanded = composeViewModel::setLeftHanded,
                         onToggleAmoledBlack = composeViewModel::setAmoledPureBlack,
+                        onToggleComposeReaderOverlay = composeViewModel::setComposeReaderOverlayEnabled,
                         onSelectWideDockAlignment = composeViewModel::setWideDockAlignment,
                         onSelectWideGridColumns = composeViewModel::setWideGridColumns,
                         onSelectAll = composeViewModel::selectAllVisible,
@@ -154,6 +155,15 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
         activityViewModel.onUpBooksLiveData.observe(viewLifecycleOwner) { pending ->
             composeViewModel.updateRefreshPendingCount(pending)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        composeViewModel.syncNavigationConfig()
+    }
+
+    fun syncNavigationConfig() {
+        composeViewModel.syncNavigationConfig()
     }
 
     override fun upGroup(data: List<BookGroup>) = Unit

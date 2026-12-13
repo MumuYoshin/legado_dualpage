@@ -76,8 +76,8 @@ fun deriveGeneratedCoverColor(
 ): Color {
     val baseHsl = rgbToHsl(primary.red, primary.green, primary.blue)
     val hash = seed.hashCode()
-    // Keep hue within +-28 degrees of theme primary so fallback covers never clash.
-    val hueOffset = ((hash % 57) - 28).toFloat()
+    // Keep hue strictly within +-28 degrees of theme primary even for negative hashCodes.
+    val hueOffset = (Math.floorMod(hash, 57) - 28).toFloat()
     val hue = (baseHsl[0] + hueOffset + 360f) % 360f
     val saturation = if (isDark) 0.32f else 0.28f
     val lightness = if (isDark) 0.24f else 0.86f

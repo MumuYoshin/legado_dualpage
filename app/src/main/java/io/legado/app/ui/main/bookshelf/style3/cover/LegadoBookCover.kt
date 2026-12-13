@@ -3,7 +3,6 @@ package io.legado.app.ui.main.bookshelf.style3.cover
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +34,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.BlurTransformation
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.ui.compose.theme.LocalLegadoDarkTheme
 import io.legado.app.ui.compose.theme.deriveGeneratedCoverColor
 
 /**
@@ -57,7 +57,7 @@ fun LegadoBookCoverThumbnail(
         blurRadius = 0,
     )
 
-    val isDark = AppConfig.isNightTheme || isSystemInDarkTheme()
+    val isDark = LocalLegadoDarkTheme.current
     val primary = MaterialTheme.colorScheme.primary
     val fallbackBg = remember(bookName, primary, isDark) {
         deriveGeneratedCoverColor(bookName, primary, isDark)

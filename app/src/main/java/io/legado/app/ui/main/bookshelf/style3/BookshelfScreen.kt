@@ -60,7 +60,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.legado.app.R
 import io.legado.app.ui.compose.components.PersistentBottomCollapse
 import io.legado.app.ui.compose.components.TopNonlinearScrim
 import io.legado.app.ui.compose.theme.LocalSameHueColors
@@ -111,6 +113,7 @@ fun BookshelfScreen(
     onOpenStylePrefs: () -> Unit,
     onToggleLeftHanded: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
+    onToggleComposeReaderOverlay: (Boolean) -> Unit,
     onSelectWideDockAlignment: (WideDockAlignment) -> Unit,
     onSelectWideGridColumns: (Int) -> Unit,
     onSelectAll: () -> Unit,
@@ -365,6 +368,7 @@ fun BookshelfScreen(
                 onOpenStylePrefs = onOpenStylePrefs,
                 onToggleLeftHanded = onToggleLeftHanded,
                 onToggleAmoledBlack = onToggleAmoledBlack,
+                onToggleComposeReaderOverlay = onToggleComposeReaderOverlay,
                 onSelectWideDockAlignment = onSelectWideDockAlignment,
                 onSelectWideGridColumns = onSelectWideGridColumns,
                 onSelectAll = onSelectAll,
@@ -423,11 +427,15 @@ fun BookshelfScreen(
                     }
 
                     BottomNavigationHub(
-                        bookshelfLabel = uiState.selectedGroupName.ifBlank { "書架" },
+                        bookshelfLabel = uiState.selectedGroupName.ifBlank {
+                            stringResource(R.string.thumb_nav_bookshelf)
+                        },
                         hasActiveFilterOrGroup = uiState.hasActiveFilterOrGroup,
                         hasActiveSearchQuery = uiState.searchQuery.isNotBlank(),
                         activeOverlay = uiState.activeOverlay,
                         isLeftHanded = effectiveLeftHanded,
+                        showDiscoveryTab = uiState.showDiscoveryTab,
+                        showRssTab = uiState.showRssTab,
                         isRefreshing = uiState.isRefreshing,
                         isSelectionMode = uiState.isSelectionMode,
                         selectedCount = uiState.selectedBookUrls.size,
@@ -443,10 +451,10 @@ fun BookshelfScreen(
         pendingDelete?.let { selection ->
             AlertDialog(
                 onDismissRequest = { pendingDelete = null },
-                title = { Text("移出書架") },
+                title = { Text(stringResource(R.string.thumb_delete_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("確定要將已選取的 ${selection.targets.size} 本書移出書架嗎？")
+                        Text(stringResource(R.string.thumb_delete_confirm_message, selection.targets.size))
                         if (selection.hasLocal) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(
@@ -454,7 +462,7 @@ fun BookshelfScreen(
                                     onCheckedChange = { deleteOriginalFile = it },
                                 )
                                 Text(
-                                    text = "同時刪除本地原檔",
+                                    text = stringResource(R.string.thumb_delete_original_file),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -468,12 +476,15 @@ fun BookshelfScreen(
                             onConfirmBatchDelete(selection, deleteOriginalFile)
                         },
                     ) {
-                        Text("確認移除", color = MaterialTheme.colorScheme.error)
+                        Text(
+                            stringResource(R.string.thumb_confirm_remove),
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { pendingDelete = null }) {
-                        Text("取消")
+                        Text(stringResource(R.string.thumb_cancel))
                     }
                 },
             )
@@ -482,17 +493,19 @@ fun BookshelfScreen(
         if (uiState.batchRunning) {
             AlertDialog(
                 onDismissRequest = {},
-                text = { Text("正在處理所選書籍…") },
+                text = { Text(stringResource(R.string.loading)) },
                 confirmButton = {},
             )
         }
         uiState.batchError?.let { message ->
             AlertDialog(
                 onDismissRequest = onDismissBatchError,
-                title = { Text("批次操作未完成") },
+                title = { Text(stringResource(R.string.thumb_batch_error_title)) },
                 text = { Text(message) },
                 confirmButton = {
-                    TextButton(onClick = onDismissBatchError) { Text("知道了") }
+                    TextButton(onClick = onDismissBatchError) {
+                        Text(stringResource(R.string.thumb_ok))
+                    }
                 },
             )
         }
@@ -518,7 +531,7 @@ private fun DormantLibraryDivider(
             color = dividerColor,
         )
         Text(
-            text = "已追平 · 沉澱書庫 ($count)",
+            text = stringResource(R.string.thumb_dormant_divider, count),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
         )
@@ -547,12 +560,16 @@ private fun EmptyBookshelfPlaceholder(
                 modifier = Modifier.size(44.dp),
             )
             Text(
-                text = if (hasFilter) "沒有符合目前篩選條件的書籍" else "書架目前空空的",
+                text = stringResource(
+                    if (hasFilter) R.string.thumb_empty_filtered_title else R.string.thumb_empty_shelf_title,
+                ),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = if (hasFilter) "點擊「書架」切換分組或按返回鍵清除篩選" else "點擊右下角 + 按鈕搜書或匯入本地書籍",
+                text = stringResource(
+                    if (hasFilter) R.string.thumb_empty_filtered_hint else R.string.thumb_empty_shelf_hint,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             )

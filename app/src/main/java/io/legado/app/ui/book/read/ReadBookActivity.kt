@@ -592,7 +592,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         onBackPressedDispatcher.addCallback(this) {
-            if (AppConfig.bookGroupStyle == 2 &&
+            if (AppConfig.isComposeReaderOverlayEnabled &&
                 readerOverlayController.handleBack(menuLayoutIsVisible) {
                     binding.readMenu.runMenuOut()
                 }
@@ -2195,7 +2195,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 打开目录
      */
     override fun openChapterList() {
-        if (AppConfig.bookGroupStyle == 2) {
+        if (AppConfig.isComposeReaderOverlayEnabled) {
             readerOverlayController.openToc()
             return
         }
@@ -2252,7 +2252,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示阅读样式配置
      */
     override fun showReadStyle() {
-        if (AppConfig.bookGroupStyle == 2) {
+        if (AppConfig.isComposeReaderOverlayEnabled) {
             readerOverlayController.openTypography()
             return
         }

@@ -51,4 +51,18 @@ class SameHueColorsTest {
 
         assertTrue("Deep confirm should be darker than primaryContainer", confirmHsl[2] < containerHsl[2])
     }
+
+    @Test
+    fun deriveGeneratedCoverColor_keepsHueWithinTwentyEightDegreesForNegativeHashes() {
+        val primary = Color(0xFF3E5AA9)
+        val baseHue = rgbToHsl(primary.red, primary.green, primary.blue)[0]
+        val negativeSeed = listOf("a_negative_seed_1", "詭秘之主_卷二_長標題", "polygenelubricants")
+            .first { it.hashCode() < 0 }
+        val generated = deriveGeneratedCoverColor(negativeSeed, primary, isDark = false)
+        val generatedHue = rgbToHsl(generated.red, generated.green, generated.blue)[0]
+        val diff = kotlin.math.abs(generatedHue - baseHue)
+        val angularDiff = minOf(diff, 360f - diff)
+
+        assertTrue("Expected hue offset <= 28.5 deg, got $angularDiff", angularDiff <= 28.5f)
+    }
 }

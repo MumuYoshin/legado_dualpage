@@ -39,9 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.legado.app.R
 import io.legado.app.ui.compose.components.SteplessOverlaySheet
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.launch
@@ -162,14 +164,20 @@ fun ReaderTocOverlay(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             singleLine = true,
             shape = CircleShape,
-            placeholder = { Text("搜尋章節（共 ${chapters.size} 章）…") },
+            placeholder = {
+                Text(stringResource(R.string.reader_overlay_toc_search_placeholder, chapters.size))
+            },
             leadingIcon = {
                 Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
             },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.thumb_clear),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             },
@@ -183,7 +191,7 @@ fun ReaderTocOverlay(
         ) {
             TocBottomActionChip(
                 icon = Icons.Rounded.MyLocation,
-                label = "定位當前",
+                label = stringResource(R.string.reader_overlay_toc_locate),
                 onClick = {
                     val pos = displayedChapters.indexOfFirst { it.index == currentChapterIndex }
                     if (pos >= 0) {
@@ -197,7 +205,9 @@ fun ReaderTocOverlay(
             )
             TocBottomActionChip(
                 icon = Icons.Rounded.SwapVert,
-                label = if (isReversed) "倒序" else "正序",
+                label = stringResource(
+                    if (isReversed) R.string.reader_overlay_toc_reversed else R.string.reader_overlay_toc_ascending,
+                ),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     isReversed = !isReversed
@@ -206,7 +216,7 @@ fun ReaderTocOverlay(
             )
             TocBottomActionChip(
                 icon = Icons.Rounded.BookmarkBorder,
-                label = "書籤",
+                label = stringResource(R.string.reader_overlay_toc_bookmarks),
                 onClick = onOpenLegacyToc,
                 modifier = Modifier.weight(0.9f),
             )

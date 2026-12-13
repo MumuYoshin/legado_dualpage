@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,10 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.R
 import io.legado.app.ui.main.bookshelf.style3.BookShelfCardUi
 import io.legado.app.ui.main.bookshelf.style3.cover.HeroBlurredCoverBackground
 
@@ -62,7 +66,10 @@ fun ContinueReadingHeroCard(
             .fillMaxWidth()
             .height(84.dp)
             .clip(shape)
-            .clickable(onClick = onOpenDetails),
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onContinueReading()
+            },
         shape = shape,
         shadowElevation = 6.dp,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -82,7 +89,7 @@ fun ContinueReadingHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val playButton: @Composable () -> Unit = {
+                val readButton: @Composable () -> Unit = {
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -95,11 +102,25 @@ fun ContinueReadingHeroCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "繼續閱讀",
-                                modifier = Modifier.size(28.dp),
+                                imageVector = Icons.Rounded.AutoStories,
+                                contentDescription = stringResource(R.string.thumb_continue_reading),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
+                    }
+                }
+
+                val detailsButton: @Composable () -> Unit = {
+                    IconButton(
+                        onClick = onOpenDetails,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = stringResource(R.string.thumb_book_details),
+                            tint = Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
 
@@ -124,7 +145,7 @@ fun ContinueReadingHeroCard(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = book.durChapterTitle?.takeIf { it.isNotBlank() }
-                                ?: book.author.ifBlank { "繼續閱讀" },
+                                ?: book.author.ifBlank { stringResource(R.string.thumb_continue_reading) },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.80f),
                             maxLines = 1,
@@ -146,11 +167,13 @@ fun ContinueReadingHeroCard(
                 }
 
                 if (isLeftHanded) {
-                    playButton()
+                    readButton()
                     infoColumn()
+                    detailsButton()
                 } else {
+                    detailsButton()
                     infoColumn()
-                    playButton()
+                    readButton()
                 }
             }
         }
