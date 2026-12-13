@@ -12,9 +12,10 @@ import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
-import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
+import io.legado.app.data.entities.copyForChapterList
+import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
@@ -25,7 +26,6 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
-import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -51,6 +51,7 @@ import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.runOnUI
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.withContext
@@ -114,13 +115,12 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
                 else -> appDb.bookDao.getBook(bookUrl)
             } ?: ReadBook.book
-            when {
-                book != null -> initBook(book)
-                else -> {
-                    ReadBook.upMsg(context.getString(R.string.no_book))
-                    AppLog.put("未找到书籍\nbookUrl:$bookUrl")
-                }
+            if (book == null) {
+                ReadBook.upMsg(context.getString(R.string.no_book))
+                AppLog.put("未找到书籍\nbookUrl:$bookUrl")
+                return@execute false
             }
+            if (!initBook(book)) return@execute false
             val index = intent.getIntExtra("index", -1)
             val chapterPos = intent.getIntExtra("chapterPos", -1)
             val highlightLayoutTitleLength = intent.takeIf { hasHighlightTarget }
@@ -137,37 +137,42 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 ReadBook.saveCurrentBookProgress() //启用恢复进度提示
                 openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText)
             }
-        }.onSuccess {
-            success?.invoke()
+            true
+        }.onSuccess { initialized ->
+            if (initialized) {
+                success?.invoke()
+                ReadBook.saveRead()
+            }
         }.onError {
             val msg = "初始化数据失败\n${it.localizedMessage}"
             ReadBook.upMsg(msg)
             AppLog.put(msg, it)
-        }.onFinally {
-            ReadBook.saveRead()
         }
     }
 
-    private suspend fun initBook(book: Book) {
+    private suspend fun initBook(book: Book): Boolean {
         val isSameBook = ReadBook.book?.bookUrl == book.bookUrl
         if (isSameBook) {
             ReadBook.upData(book)
         } else {
             ReadBook.resetData(book)
         }
-        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return
-        isInitFinish = true
-        if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(request)) {
-            return
+        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return false
+        if (book.isLocal && !checkLocalBookFileExist(book)) return false
+        // Without a source, initialization falls through to autoChangeSource, not a TOC write.
+        val needsChapters = (book.isLocal || request.source != null) &&
+            (ReadBook.chapterSize == 0 || book.isLocalModified())
+        val candidate = if (needsChapters) book.copyForChapterList() else book
+        if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(request, candidate)) {
+            return false
         }
-        if (!ReadBook.isCurrent(request.session)) return
-        if (book.isLocal && !checkLocalBookFileExist(book)) {
-            return
-        }
-        val session = if (ReadBook.chapterSize == 0 || book.isLocalModified()) {
-            loadChapterListAwait(request) ?: return
+        if (!ReadBook.isCurrent(request.session)) return false
+        val session = if (needsChapters) {
+            loadChapterListAwait(request, candidate) ?: return false
         } else request.session
         ReadBook.withSession(session) {
+            val active = ReadBook.book ?: return@withSession
+            isInitFinish = true
             ReadBook.upMsg(null)
             if (!isSameBook) {
                 ReadBook.loadContent(
@@ -175,13 +180,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                     readPositionVersion = ReadBook.callBack?.readPositionVersion(),
                 ) {
                     request.source?.let {
-                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
+                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
                     }
                 }
             } else {
                 ReadBook.loadOrUpContent {
                     request.source?.let {
-                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
+                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
                     }
                 }
             }
@@ -192,13 +197,14 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 if (AppConfig.syncBookProgressPlus) {
                     ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
                 } else {
-                    syncBookProgress(book)
+                    syncBookProgress(active)
                 }
             }
-            if (!book.isLocal && ReadBook.bookSource == null) {
-                autoChangeSource(book.name, book.author)
+            if (!active.isLocal && ReadBook.bookSource == null) {
+                autoChangeSource(active.name, active.author)
             }
         }
+        return ReadBook.isCurrent(session)
     }
 
     private fun checkLocalBookFileExist(book: Book): Boolean {
@@ -217,8 +223,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 加载详情页
      */
-    private suspend fun loadBookInfo(request: ReadBook.ReaderRequest): Boolean {
-        val book = request.book
+    private suspend fun loadBookInfo(request: ReadBook.ReaderRequest, book: Book): Boolean {
         val source = request.source ?: return true
         try {
             WebBook.getBookInfoAwait(source, book, canReName = false)
@@ -235,63 +240,49 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 加载目录
      */
-    fun loadChapterList(book: Book) {
+    fun loadChapterList(book: Book, configure: Book.() -> Unit = {}) {
         val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return
         execute {
-            val session = loadChapterListAwait(request) ?: return@execute
+            val updated = book.copyForChapterList().apply(configure)
+            val session = loadChapterListAwait(request, updated) ?: return@execute
             ReadBook.withSession(session) { ReadBook.upMsg(null) }
         }
     }
 
-    private suspend fun loadChapterListAwait(request: ReadBook.ReaderRequest): ReaderSession? {
-        val book = request.book
-        if (book.isLocal) {
-            kotlin.runCatching {
-                LocalBook.getChapterList(book).let {
-                    appDb.bookChapterDao.delByBook(book.bookUrl)
-                    appDb.bookChapterDao.insert(*it.toTypedArray())
-                    book.update()
-                    return ReadBook.publishChapterList(request)
-                }
-            }.onFailure {
-                when (it) {
-                    is SecurityException, is FileNotFoundException -> {
-                        permissionDenialLiveData.postValue(1)
-                    }
-
-                    else -> {
-                        AppLog.put("LoadTocError:${it.localizedMessage}", it)
-                        ReadBook.withSession(request.session) {
-                            ReadBook.upMsg("LoadTocError:${it.localizedMessage}")
-                        }
-                    }
-                }
-                return null
+    private suspend fun loadChapterListAwait(
+        request: ReadBook.ReaderRequest,
+        updated: Book,
+    ): ReaderSession? {
+        val local = request.book.isLocal
+        try {
+            val chapters = if (local) {
+                LocalBook.getChapterList(updated)
+            } else {
+                val source = request.source
+                    ?: throw NoStackTraceException(context.getString(R.string.error_no_source))
+                WebBook.getChapterListAwait(source, updated, true).getOrThrow()
             }
-        } else {
-            request.source?.let {
-                val oldBook = book.copy()
-                WebBook.getChapterListAwait(it, book, true)
-                    .onSuccess { cList ->
-                        if (oldBook.bookUrl == book.bookUrl) {
-                            book.update()
-                        } else {
-                            appDb.bookDao.replace(oldBook, book)
-                            BookHelp.updateCacheFolder(oldBook, book)
-                        }
-                        appDb.bookChapterDao.delByBook(oldBook.bookUrl)
-                        appDb.bookChapterDao.insert(*cList.toTypedArray())
-                        return ReadBook.publishChapterList(request)
-                    }.onFailure {
-                        currentCoroutineContext().ensureActive()
-                        ReadBook.withSession(request.session) {
-                            ReadBook.upMsg(context.getString(R.string.error_load_toc))
-                        }
-                        return null
+            currentCoroutineContext().ensureActive()
+            return ReadBook.commitChapterList(request, updated, chapters)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("LoadTocError:${e.localizedMessage}", e)
+            ReadBook.withSession(request.session) {
+                if (local && (e is SecurityException || e is FileNotFoundException)) {
+                    permissionDenialLiveData.postValue(1)
+                } else {
+                    val error = if (local) {
+                        "LoadTocError:${e.localizedMessage}"
+                    } else {
+                        context.getString(R.string.error_load_toc)
                     }
+                    ReadBook.upMsg(error)
+                }
             }
+            return null
         }
-        return request.session
     }
 
     /**
@@ -333,21 +324,21 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     fun changeTo(book: Book, toc: List<BookChapter>, onSuccess: () -> Unit = {}) {
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
-            ReadBook.upMsg(context.getString(R.string.loading))
+            val oldBook = ReadBook.book
+            val replacement = book.copyForChapterList()
+            oldBook?.copyForChapterList()?.migrateTo(replacement, toc)
+            replacement.removeType(BookType.updateError)
+            currentCoroutineContext().ensureActive()
+            replaceBookAfterSourceChange(oldBook, replacement, toc, clearActiveReader = false)
             ReadBook.upReadTime()
-            ReadBook.book?.migrateTo(book, toc)
-            book.removeType(BookType.updateError)
-            replaceBookAfterSourceChange(ReadBook.book, book, toc)
-            ReadBook.resetData(book)
+            ReadBook.resetData(replacement)
             ReadBook.upMsg(null)
             ReadBook.loadContent(resetPageOffset = true)
         }.onSuccess {
             onSuccess()
+            postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }.onError {
             AppLog.put("换源失败\n$it", it, true)
-            ReadBook.upMsg(null)
-        }.onFinally {
-            postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }
     }
 

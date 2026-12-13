@@ -823,12 +823,33 @@ class ReadRecordHistoryTest {
     }
 
     @Test
-    fun changingSourceRetainsHistoryBeforeRemovingTheOldBookshelfEntry() {
-        val replacement = book.copy(bookUrl = "history-new:$id", coverUrl = null,
-            durChapterTitle = "New source chapter")
+    fun changingSourceWithAnEmptyListRetainsBookChaptersAndHistory() {
+        val chapter = BookChapter(bookUrl = book.bookUrl, url = "original:$id", title = "Original")
+        appDb.bookChapterDao.insert(chapter)
+        val replacement = book.copy(bookUrl = "history-empty:$id", totalChapterNum = 0)
         val before = appDb.readRecordDao.getRecord(AppConst.androidId, book.name, book.author)!!
         try {
-            replaceBookAfterSourceChange(book, replacement, emptyList(), clearActiveReader = false)
+            assertThrows(IllegalArgumentException::class.java) {
+                replaceBookAfterSourceChange(book, replacement, emptyList(), clearActiveReader = false)
+            }
+            assertNull(appDb.bookDao.getBook(replacement.bookUrl))
+            assertNotNull(appDb.bookDao.getBook(book.bookUrl))
+            assertEquals(chapter.url, appDb.bookChapterDao.getChapter(book.bookUrl, 0)?.url)
+            assertEquals(before, appDb.readRecordDao.getRecord(AppConst.androidId, book.name, book.author))
+        } finally {
+            appDb.bookDao.delete(replacement)
+        }
+    }
+
+    @Test
+    fun changingSourceRetainsHistoryBeforeRemovingTheOldBookshelfEntry() {
+        val replacement = book.copy(bookUrl = "history-new:$id", coverUrl = null,
+            totalChapterNum = 1, durChapterIndex = 0, durChapterTitle = "New source chapter")
+        val chapter = BookChapter(bookUrl = replacement.bookUrl, url = "new:$id", title = "New source chapter")
+        val before = appDb.readRecordDao.getRecord(AppConst.androidId, book.name, book.author)!!
+        try {
+            replaceBookAfterSourceChange(book, replacement, listOf(chapter), clearActiveReader = false)
+            assertEquals(1, appDb.bookChapterDao.getChapterCount(replacement.bookUrl))
             assertNull(appDb.bookDao.getBook(book.bookUrl))
             assertNotNull(appDb.bookDao.getBook(replacement.bookUrl))
             val saved = appDb.readRecordDao.getRecord(AppConst.androidId, book.name, book.author)!!

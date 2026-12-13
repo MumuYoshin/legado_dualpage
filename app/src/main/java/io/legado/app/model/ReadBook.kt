@@ -16,6 +16,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HighlightRule
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.ReadRecord
+import io.legado.app.data.entities.copyForChapterList
+import io.legado.app.data.entities.replaceChapterList
 import io.legado.app.data.entities.updateSnapshot
 import io.legado.app.data.entities.saveWithCover
 import io.legado.app.help.AppWebDav
@@ -36,6 +38,7 @@ import io.legado.app.help.book.isSameNameAuthor
 import io.legado.app.help.book.readSimulating
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.book.update
+import io.legado.app.help.book.updateTo
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -895,7 +898,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 withSession(request.session) { successAction?.invoke() }
             }
             ensureActive()
-            if (isCurrent(request.session)) request.book.update()
+            if (isCurrent(request.session) && activeBook === request.book) request.book.update()
         }
     }
 
@@ -927,7 +930,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     AppWebDav.uploadBookProgress(BookProgress(book)) {
                         withSession(session) { uploadSuccessAction?.invoke() }
                     }
-                    if (isCurrent(session)) book.update()
+                    if (isCurrent(session) && activeBook === book) book.update()
                 }
             } else if (progress.durChapterIndex > book.durChapterIndex ||
                 progress.durChapterPos > book.durChapterPos
@@ -1958,32 +1961,30 @@ object ReadBook : CoroutineScope by MainScope() {
         readerRequest()?.let { upToc(it) }
     }
 
+    // Throttle attempts even when a fetch fails or has no new chapters, without changing the book.
+    private var lastTocSession: ReaderSession? = null
+    private var lastTocAttempt = 0L
+
     @Synchronized
     private fun upToc(request: ReaderRequest) {
-        if (!isCurrent(request.session)) return
+        if (!isCurrent(request.session) || activeBook !== request.book) return
         val bookSource = request.source ?: return
         val book = request.book
-        if (!book.canUpdate) return
-        if (chapterSize - durChapterIndex - 1 >= 3) return
-        if (System.currentTimeMillis() - book.lastCheckTime < 600000) return
-        book.lastCheckTime = System.currentTimeMillis()
-        val oldBook = book.copy()
-        WebBook.getChapterList(this, bookSource, book).onSuccess(IO) { cList ->
+        if (!book.canUpdate || chapterSize - durChapterIndex - 1 >= 3) return
+        val now = System.currentTimeMillis()
+        if (now - book.lastCheckTime < 600000 ||
+            (lastTocSession === request.session && now - lastTocAttempt < 600000)
+        ) return
+        lastTocSession = request.session
+        lastTocAttempt = now
+        val updated = book.copyForChapterList()
+        WebBook.getChapterList(this, bookSource, updated).onSuccess(IO) { chapters ->
             ensureActive()
-            // A source may redirect the URL on this very Book. Only the initiating
-            // session and object can publish that change through onChapterListUpdated.
-            if (!prefetchState.isCurrent(request.session) || activeBook !== book) return@onSuccess
-            if (cList.size > chapterSize) {
-                if (oldBook.bookUrl == book.bookUrl) {
-                    book.update()
-                } else {
-                    appDb.bookDao.replace(oldBook, book)
-                    BookHelp.updateCacheFolder(oldBook, book)
-                }
-                appDb.bookChapterDao.delByBook(oldBook.bookUrl)
-                appDb.bookChapterDao.insert(*cList.toTypedArray())
-                publishChapterList(request, loadContent = false)
+            if (chapters.size > chapterSize) {
+                commitChapterList(request, updated, chapters, loadContent = false)
             }
+        }.onError {
+            AppLog.put("预下载更新目录失败: ${it.localizedMessage}", it)
         }
     }
 
@@ -2000,11 +2001,9 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     fun setCharset(charset: String) {
-        book?.let {
-            it.charset = charset
-            callBack?.loadChapterList(it)
+        book?.let { current ->
+            callBack?.loadChapterList(current) { this.charset = charset }
         }
-        saveRead()
     }
 
     /** Persist background speech without moving the visible reader or replacing its layout. */
@@ -2015,12 +2014,12 @@ object ReadBook : CoroutineScope by MainScope() {
         anchor: Book.ParagraphAnchor
     ) {
         val request = readerRequest()?.takeIf { it.session.bookUrl == bookUrl } ?: return
-        val book = request.book
         if (!AppConfig.paragraphReadMode || ReadBookConfig.verticalLayout || paragraphReaderVisibleSession != 0L) return
         val source = request.source
         val time = System.currentTimeMillis()
         executor.execute {
             if (!isCurrent(request.session) || paragraphReaderVisibleSession != 0L) return@execute
+            val book = activeBook?.takeIf { it.bookUrl == bookUrl } ?: return@execute
             runCatching {
                 val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
                     ?.takeIf { it.url == anchor.chapterUrl } ?: return@runCatching
@@ -2049,7 +2048,6 @@ object ReadBook : CoroutineScope by MainScope() {
         if (pendingPdfJump?.let { it.bookUrl == book?.bookUrl && it.chapterIndex == durChapterIndex } == true) return
         if (hasPendingHighlightJump()) return
         val request = readerRequest() ?: return
-        val book = request.book
         // The shared writer may still be queued when the reader switches books or pages.
         val durChapterIndex = durChapterIndex
         val durChapterPos = durChapterPos
@@ -2057,10 +2055,12 @@ object ReadBook : CoroutineScope by MainScope() {
         val durTime = System.currentTimeMillis()
         executor.execute {
             // Preserve the last save of a book we left, but not over a reopened copy.
-            val active = prefetchState.sessionFor(book.bookUrl)
-            if (book.bookUrl != request.session.bookUrl || (active != null && active !== request.session)) {
-                return@execute
-            }
+            val active = prefetchState.sessionFor(request.session.bookUrl)
+            if (active != null && active !== request.session) return@execute
+            // Same-URL TOC commits publish a new Book without changing the reader session.
+            // Never write the pre-refresh chapter count back from a queued progress save.
+            val book = if (active === request.session) activeBook ?: return@execute else request.book
+            if (book.bookUrl != request.session.bookUrl) return@execute
             kotlin.runCatching {
                 book.lastCheckCount = 0
                 book.durChapterTime = durTime
@@ -2161,38 +2161,81 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    // Serialize the commit and its publication without holding the reader monitor during IO.
+    private val chapterListLock = Mutex()
+
+    internal suspend fun commitChapterList(
+        request: ReaderRequest,
+        updated: Book,
+        chapters: List<BookChapter>,
+        loadContent: Boolean = true,
+    ): ReaderSession? = chapterListLock.withLock {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val current = request.book
+        if (!isCurrent(request.session) || activeBook !== current) return@withLock null
+        val redirected = request.session.bookUrl != updated.bookUrl
+        replaceChapterList(updated, chapters, writeBook = {
+            // The reader may have advanced while the parser was running or Room was busy.
+            context.ensureActive()
+            if (!isCurrent(request.session) || activeBook !== current) {
+                throw CancellationException("Reader changed during TOC refresh")
+            }
+            check(appDb.bookDao.getBook(request.session.bookUrl)?.origin == current.origin) {
+                "书籍已删除或已换源，无法更新目录"
+            }
+            val title = if (updated.durChapterIndex == current.durChapterIndex) {
+                updated.durChapterTitle
+            } else current.durChapterTitle
+            current.updateTo(updated)
+            updated.durChapterTitle = title
+            if (redirected) appDb.bookDao.replace(current, updated) else updated.update()
+        }) {
+            if (redirected) {
+                try {
+                    BookHelp.updateCacheFolder(current, updated)
+                } catch (e: Exception) {
+                    // The new URL is already committed; a file move cannot undo it.
+                    AppLog.put("目录已更新，迁移书籍缓存失败: ${e.localizedMessage}", e)
+                }
+            }
+            publishChapterList(request, updated, loadContent)
+        }
+    }
+
     @Synchronized
-    internal fun publishChapterList(request: ReaderRequest, loadContent: Boolean = true): ReaderSession? {
-        // TOC processing may redirect the URL in place. Check the initiating object and
-        // generation before letting the book setter establish a new URL identity.
-        if (!prefetchState.isCurrent(request.session) || activeBook !== request.book) return null
-        onChapterListUpdated(request.book, loadContent)
+    private fun publishChapterList(request: ReaderRequest, updated: Book, loadContent: Boolean): ReaderSession? {
+        if (!isCurrent(request.session) || activeBook !== request.book) return null
+        // The staged details may have filled in a missing author; identity is the request above.
+        applyChapterList(updated, loadContent)
         if (!loadContent && nextTextChapter == null) ReadBook.loadContent(durChapterIndex + 1)
-        return sessionFor(request.book.bookUrl)
+        return sessionFor(updated.bookUrl)
     }
 
     @Synchronized
     fun onChapterListUpdated(newBook: Book, loadContent: Boolean = true) {
-        if (!opening && newBook.isSameNameAuthor(book)) {
-            val positionAnchor = if (callBack == null) currentPositionAnchor() else null
-            book = newBook
-            chapterSize = newBook.totalChapterNum
-            simulatedChapterSize = newBook.simulatedTotalChapterNum()
-            if (simulatedChapterSize > 0 && durChapterIndex > simulatedChapterSize - 1) {
-                durChapterIndex = simulatedChapterSize - 1
+        if (!opening && newBook.isSameNameAuthor(book)) applyChapterList(newBook, loadContent)
+    }
+
+    private fun applyChapterList(newBook: Book, loadContent: Boolean) {
+        val positionAnchor = if (callBack == null) currentPositionAnchor() else null
+        book = newBook
+        chapterSize = newBook.totalChapterNum
+        simulatedChapterSize = newBook.simulatedTotalChapterNum()
+        if (simulatedChapterSize > 0 && durChapterIndex > simulatedChapterSize - 1) {
+            durChapterIndex = simulatedChapterSize - 1
+        }
+        callBack?.upMenuView()
+        if (callBack == null) {
+            clearTextChapter()
+            pendingHighlightAnchor = positionAnchor?.takeIf {
+                it.bookUrl == newBook.bookUrl && it.chapterIndex == durChapterIndex
             }
-            callBack?.upMenuView()
-            if (callBack == null) {
-                clearTextChapter()
-                pendingHighlightAnchor = positionAnchor?.takeIf {
-                    it.bookUrl == newBook.bookUrl && it.chapterIndex == durChapterIndex
-                }
-            } else if (loadContent) {
-                loadContent(
-                    resetPageOffset = true,
-                    readPositionVersion = callBack?.readPositionVersion(),
-                )
-            }
+        } else if (loadContent) {
+            loadContent(
+                resetPageOffset = true,
+                readPositionVersion = callBack?.readPositionVersion(),
+            )
         }
     }
 
@@ -2397,7 +2440,7 @@ object ReadBook : CoroutineScope by MainScope() {
     interface CallBack : LayoutProgressListener {
         fun upMenuView()
 
-        fun loadChapterList(book: Book)
+        fun loadChapterList(book: Book, configure: Book.() -> Unit = {})
 
         fun upContent(
             relativePosition: Int = 0,

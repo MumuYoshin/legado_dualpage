@@ -2,12 +2,14 @@ package io.legado.app.model.jsSource
 
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.runWriteTransaction
 import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.model.SharedJsScope
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -48,42 +50,61 @@ object JsSourceUpsert {
                         JsSourceConfig.extract(text, currentCoroutineContext())
                     }
                 }
-                val oldUrl = openedSourceUrl?.takeIf { it.isNotBlank() }
-                val openedSource = oldUrl?.let(appDb.bookSourceDao::getBookSource)
-                if (oldUrl != null && openedSource == null) {
-                    throw IllegalArgumentException("原书源已不存在，请重新打开后保存")
-                }
-                val targetSource = appDb.bookSourceDao.getBookSource(source.bookSourceUrl)
-                if (hasTargetConflict(openedSource, targetSource, source.bookSourceUrl)) {
-                    throw IllegalArgumentException("目标书源URL已存在，请先删除目标书源")
-                }
-                val old = openedSource ?: targetSource
-                val changed = prepareForSave(source, old)
-                if (!changed && old != null) {
-                    return@withContext old
-                }
-                old?.let {
-                    if (it.bookSourceUrl != source.bookSourceUrl ||
-                        it.exploreUrl != source.exploreUrl
-                    ) {
-                        it.clearExploreKindsCache()
-                    }
-                    if (it.jsLib != source.jsLib) {
-                        SharedJsScope.remove(it.jsLib)
-                    }
-                    if (it.bookSourceUrl != source.bookSourceUrl) {
-                        SourceHelp.deleteBookSource(it.bookSourceUrl)
-                        concurrentRecordMap.remove(it.bookSourceUrl)
-                    } else {
-                        appDb.bookSourceDao.delete(it)
-                        SourceConfig.removeSource(it.bookSourceUrl)
-                    }
-                }
-                appDb.bookSourceDao.insert(source)
-                concurrentRecordMap.remove(source.bookSourceUrl)
-                source
+                persist(source, openedSourceUrl) { old -> prepareForSave(source, old) }
             }
         }
+    }
+
+    /** Called under withSaveLock, after JSON parsing or script execution has finished. */
+    internal suspend fun persist(
+        source: BookSource,
+        openedSourceUrl: String? = null,
+        transaction: (() -> Unit) -> Unit = ::runWriteTransaction,
+        find: (String) -> BookSource? = { appDb.bookSourceDao.getBookSource(it) },
+        delete: (BookSource, Boolean) -> Unit = { old, renamed ->
+            if (renamed) SourceHelp.deleteBookSourceRows(old.bookSourceUrl)
+            else appDb.bookSourceDao.delete(old)
+        },
+        insert: (BookSource) -> Unit = { appDb.bookSourceDao.insert(it) },
+        afterCommit: suspend (BookSource?, BookSource) -> Unit = ::invalidateCaches,
+        prepare: (BookSource?) -> Boolean,
+    ): BookSource {
+        var previous: BookSource? = null
+        var changed = false
+        transaction {
+            val oldUrl = openedSourceUrl?.takeIf { it.isNotBlank() }
+            val opened = oldUrl?.let { requireNotNull(find(it)) { "原书源已不存在，请重新打开后保存" } }
+            val target = find(source.bookSourceUrl)
+            require(!hasTargetConflict(opened, target, source.bookSourceUrl)) {
+                "目标书源URL已存在，请先删除目标书源"
+            }
+            val old = opened ?: target
+            previous = old
+            changed = prepare(old)
+            if (changed) {
+                if (old != null) delete(old, old.bookSourceUrl != source.bookSourceUrl)
+                insert(source)
+            }
+        }
+        if (!changed) return checkNotNull(previous)
+        // Once Room has committed, caller cancellation must not leave stale cache entries.
+        withContext(NonCancellable) { afterCommit(previous, source) }
+        return source
+    }
+
+    private suspend fun invalidateCaches(old: BookSource?, source: BookSource) {
+        if (old != null) {
+            val renamed = old.bookSourceUrl != source.bookSourceUrl
+            if (renamed || old.exploreUrl != source.exploreUrl) old.clearExploreKindsCache()
+            if (old.jsLib != source.jsLib) SharedJsScope.remove(old.jsLib)
+            if (renamed) {
+                SourceHelp.clearDeletedBookSources(listOf(old.bookSourceUrl))
+                concurrentRecordMap.remove(old.bookSourceUrl)
+            } else {
+                SourceConfig.removeSource(old.bookSourceUrl)
+            }
+        }
+        concurrentRecordMap.remove(source.bookSourceUrl)
     }
 
     internal suspend fun <T> withSaveLock(

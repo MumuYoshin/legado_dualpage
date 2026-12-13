@@ -70,7 +70,7 @@ class ReadBookCallbackLifecycleTest {
 
     private class NoOpCallback : ReadBook.CallBack {
         override fun upMenuView() = Unit
-        override fun loadChapterList(book: Book) = Unit
+        override fun loadChapterList(book: Book, configure: Book.() -> Unit) = Unit
         override fun upContent(
             relativePosition: Int,
             resetPageOffset: Boolean,

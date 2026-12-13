@@ -1,38 +1,18 @@
 package io.legado.app.web.mcp
 
-import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
-import io.legado.app.help.config.SourceConfig
-import io.legado.app.help.source.clearExploreKindsCache
-import io.legado.app.model.SharedJsScope
 import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.withContext
 
 internal object McpSourceStore {
 
-    suspend fun saveDeclarative(text: String): BookSource {
-        return JsSourceUpsert.withSaveLock {
+    suspend fun saveDeclarative(text: String): BookSource = withContext(IO) {
+        JsSourceUpsert.withSaveLock {
             val source = parseDeclarative(text)
-            val old = appDb.bookSourceDao.getBookSource(source.bookSourceUrl)
-            if (!JsSourceUpsert.prepareForSave(source, old) && old != null) {
-                return@withSaveLock old
-            }
-
-            old?.let {
-                if (it.exploreUrl != source.exploreUrl) {
-                    it.clearExploreKindsCache()
-                }
-                if (it.jsLib != source.jsLib) {
-                    SharedJsScope.remove(it.jsLib)
-                }
-                appDb.bookSourceDao.delete(it)
-                SourceConfig.removeSource(it.bookSourceUrl)
-            }
-            appDb.bookSourceDao.insert(source)
-            concurrentRecordMap.remove(source.bookSourceUrl)
-            source
+            JsSourceUpsert.persist(source) { old -> JsSourceUpsert.prepareForSave(source, old) }
         }
     }
 

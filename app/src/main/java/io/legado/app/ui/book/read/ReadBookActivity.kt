@@ -37,6 +37,7 @@ import io.legado.app.constant.Status
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.copyForChapterList
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookHighlight
@@ -1781,9 +1782,9 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun loadChapterList(book: Book) {
+    override fun loadChapterList(book: Book, configure: Book.() -> Unit) {
         ReadBook.upMsg(getString(R.string.toc_updateing))
-        viewModel.loadChapterList(book)
+        viewModel.loadChapterList(book, configure)
     }
 
     /**
@@ -2033,17 +2034,26 @@ class ReadBookActivity : BaseReadBookActivity(),
         toc: List<BookChapter>,
         onSuccess: () -> Unit,
     ) {
-        resetReviewSummaryState()
         if (!book.isAudio) {
             viewModel.changeTo(book, toc, onSuccess)
         } else {
-            ReadAloud.stop(this)
             lifecycleScope.launch {
-                withContext(IO) {
-                    ReadBook.book?.migrateTo(book, toc)
-                    book.removeType(BookType.updateError)
-                    replaceBookAfterSourceChange(ReadBook.book, book, toc)
+                try {
+                    withContext(IO) {
+                        val current = ReadBook.book
+                        val replacement = book.copyForChapterList()
+                        current?.copyForChapterList()?.migrateTo(replacement, toc)
+                        replacement.removeType(BookType.updateError)
+                        replaceBookAfterSourceChange(current, replacement, toc)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.put("换源失败\n$e", e, true)
+                    return@launch
                 }
+                resetReviewSummaryState()
+                ReadAloud.stop(this@ReadBookActivity)
                 onSuccess()
                 startActivityForBook(book)
                 finish()
@@ -2966,9 +2976,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun onDialogDismissed(dialogId: Int) = Unit
 
     override fun onTocRegexDialogResult(tocRegex: String) {
-        ReadBook.book?.let {
-            it.tocUrl = tocRegex
-            loadChapterList(it)
+        ReadBook.book?.let { book ->
+            loadChapterList(book) { tocUrl = tocRegex }
         }
     }
 
@@ -3481,6 +3490,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 refreshDurChapter()
             }
+        }
+        observeEvent<String>(EventBus.SOURCE_CHANGED) { url ->
+            if (url == ReadBook.book?.bookUrl) resetReviewSummaryState()
         }
         observeEvent<Boolean>(EventBus.REFRESH_BOOK_TOC) { //书源js函数触发刷新
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {

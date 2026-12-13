@@ -104,17 +104,20 @@ private fun ReadRecord.refreshChapterTitle(snapshotBook: Book?) {
 /** Copy the bookshelf data before deleting it so the history row remains displayable. */
 fun Book.saveReadRecordSnapshot() {
     var snapshot: ReadRecord? = null
-    appDb.runInTransaction {
-        val current = appDb.readRecordDao.getRecord(AppConst.androidId, name, author) ?: return@runInTransaction
-        val record = current.copy().apply {
-            updateSnapshot(this@saveReadRecordSnapshot)
-            refreshChapterTitle(this@saveReadRecordSnapshot)
-            coverUrl = ReadRecordCoverCache.retainLocal(coverUrl)
-        }
-        if (record != current) appDb.readRecordDao.update(record)
-        snapshot = record
-    }
+    appDb.runInTransaction { snapshot = writeReadRecordSnapshot() }
     snapshot?.let { ReadRecordCoverCache.request(it, getCoverSourceOrigin()) }
+}
+
+/** Called in the owner's transaction; only enqueue the cover download after commit. */
+internal fun Book.writeReadRecordSnapshot(): ReadRecord? {
+    val current = appDb.readRecordDao.getRecord(AppConst.androidId, name, author) ?: return null
+    val record = current.copy().apply {
+        updateSnapshot(this@writeReadRecordSnapshot)
+        refreshChapterTitle(this@writeReadRecordSnapshot)
+        coverUrl = ReadRecordCoverCache.retainLocal(coverUrl)
+    }
+    if (record != current) appDb.readRecordDao.update(record)
+    return record
 }
 
 /** Decode historical combined-author rows without assigning their duration to one author. */
