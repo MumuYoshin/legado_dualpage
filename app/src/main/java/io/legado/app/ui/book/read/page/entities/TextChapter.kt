@@ -16,7 +16,6 @@ import io.legado.app.ui.book.read.page.provider.HighlightSpacing
 import io.legado.app.utils.fastBinarySearchBy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -39,14 +38,19 @@ data class TextChapter(
     val isTransient: Boolean = false,
 ) : LayoutProgressListener {
 
-    // Layout appends from IO while reading, navigation and progress query from the main thread.
-    private val textPages = CopyOnWriteArrayList<TextPage>()
-    val pages: List<TextPage> get() = textPages
+    private val textPages = AppendOnlyPageList<TextPage>()
+    val pages: List<TextPage> get() = textPages.snapshot
+
+    internal fun appendPage(page: TextPage) {
+        check(page.index == pageSize) { "Out-of-order layout page: ${page.index}" }
+        textPages.append(page)
+    }
 
     @Volatile
     var paragraphItems: List<ParagraphItem> = emptyList()
         internal set
 
+    @Volatile
     private var layout: TextChapterLayout? = null
 
     var highlightSpacing = HighlightSpacing()
@@ -60,7 +64,12 @@ data class TextChapter(
     @Volatile
     var layoutTitleLength: Int = UNKNOWN_LAYOUT_TITLE_LENGTH
 
+    /** Bounded progress notifications. Use forEachLayoutPage for gap-free delivery. */
     val layoutChannel get() = layout!!.channel
+
+    internal suspend fun forEachLayoutPage(action: (TextPage) -> Unit) {
+        checkNotNull(layout).updates.forEachPage(action)
+    }
 
     fun getPage(index: Int): TextPage? {
         return pages.getOrNull(index)
@@ -78,6 +87,7 @@ data class TextChapter(
 
     val pageSize: Int get() = pages.size
 
+    @Volatile
     var listener: LayoutProgressListener? = null
 
     @Volatile
@@ -126,8 +136,8 @@ data class TextChapter(
     val paragraphsInternal: ArrayList<TextParagraph>
         get() {
             val paragraphs = arrayListOf<TextParagraph>()
-            for (i in pages.indices) {
-                val lines = pages[i].lines
+            for (page in pages) {
+                val lines = page.lines
                 for (a in lines.indices) {
                     val line = lines[a]
                     if (line.paragraphNum <= 0) continue
@@ -143,8 +153,8 @@ data class TextChapter(
     val pageParagraphsInternal: List<TextParagraph>
         get() {
             val paragraphs = arrayListOf<TextParagraph>()
-            for (i in pages.indices) {
-                paragraphs.addAll(pages[i].paragraphs)
+            for (page in pages) {
+                paragraphs.addAll(page.paragraphs)
             }
             for (i in paragraphs.indices) {
                 paragraphs[i].num = i + 1
@@ -169,16 +179,9 @@ data class TextChapter(
      * @return 已读长度
      */
     fun getReadLength(pageIndex: Int): Int {
-        if (pageIndex < 0 || pages.isEmpty()) return 0
-        return pages[min(pageIndex, lastIndex)].chapterPosition
-        /*
-        var length = 0
-        val maxIndex = min(pageIndex, pages.size)
-        for (index in 0 until maxIndex) {
-            length += pages[index].charSize
-        }
-        return length
-        */
+        val snapshot = pages
+        if (pageIndex < 0 || snapshot.isEmpty()) return 0
+        return snapshot[min(pageIndex, snapshot.lastIndex)].chapterPosition
     }
 
     /**
@@ -220,10 +223,11 @@ data class TextChapter(
      * @return 获取未读文字
      */
     fun getUnRead(pageIndex: Int): String {
+        val snapshot = pages
         val stringBuilder = StringBuilder()
-        if (pages.isNotEmpty()) {
-            for (index in pageIndex..pages.lastIndex) {
-                stringBuilder.append(pages[index].text)
+        if (snapshot.isNotEmpty()) {
+            for (index in pageIndex..snapshot.lastIndex) {
+                stringBuilder.append(snapshot[index].text)
             }
         }
         return stringBuilder.toString()
@@ -241,10 +245,11 @@ data class TextChapter(
         startPos: Int,
         pageEndIndex: Int = pages.lastIndex
     ): String {
+        val snapshot = pages
         val stringBuilder = StringBuilder()
-        if (pages.isNotEmpty()) {
-            for (index in pageIndex..min(pageEndIndex, pages.lastIndex)) {
-                stringBuilder.append(pages[index].text.replace(Regex("[袮꧁]"), " "))
+        if (snapshot.isNotEmpty()) {
+            for (index in pageIndex..min(pageEndIndex, snapshot.lastIndex)) {
+                stringBuilder.append(snapshot[index].text.replace(Regex("[袮꧁]"), " "))
                 if (pageSplit && !stringBuilder.endsWith("\n")) {
                     stringBuilder.append("\n")
                 }
@@ -282,39 +287,30 @@ data class TextChapter(
      * @return 根据索引位置获取所在页
      */
     fun getPageIndexByCharIndex(charIndex: Int): Int {
-        val pageSize = pages.size
+        // Never treat an older prefix as the completed chapter.
+        val completed = isCompleted
+        val snapshot = pages
+        val pageSize = snapshot.size
         if (pageSize == 0) {
             return -1
         }
-        val bIndex = pages.fastBinarySearchBy(charIndex, 0, pageSize) {
+        val bIndex = snapshot.fastBinarySearchBy(charIndex, 0, pageSize) {
             it.chapterPosition
         }
         val index = abs(bIndex + 1) - 1
         // 判断是否已经排版到 charIndex ，没有则返回 -1
-        if (!isCompleted && index == pageSize - 1) {
-            val page = pages[index]
+        if (!completed && index == pageSize - 1) {
+            val page = snapshot[index]
             val pageEndPos = page.chapterPosition + page.charSize
             if (charIndex > pageEndPos) {
                 return -1
             }
         }
         return index
-        /*
-        var length = 0
-        for (i in pages.indices) {
-            val page = pages[i]
-            length += page.charSize
-            if (length > charIndex) {
-                return page.index
-            }
-        }
-        return pages.lastIndex
-        */
     }
 
     fun clearSearchResult() {
-        for (i in pages.indices) {
-            val page = pages[i]
+        for (page in pages) {
             page.searchResult.forEach {
                 it.selected = false
                 it.isSearchResult = false
@@ -323,6 +319,7 @@ data class TextChapter(
         }
     }
 
+    @Synchronized
     fun createLayout(
         scope: CoroutineScope,
         book: Book,
@@ -335,7 +332,6 @@ data class TextChapter(
         layout = TextChapterLayout(
             scope,
             this,
-            textPages,
             book,
             bookContent,
             saveChapterData,
@@ -358,13 +354,15 @@ data class TextChapter(
 
     override fun onLayoutCompleted() {
         isCompleted = true
-        listener?.onLayoutCompleted()
+        val current = listener
         listener = null
+        current?.onLayoutCompleted()
     }
 
     override fun onLayoutException(e: Throwable) {
-        listener?.onLayoutException(e)
+        val current = listener
         listener = null
+        current?.onLayoutException(e)
     }
 
     fun cancelLayout() {

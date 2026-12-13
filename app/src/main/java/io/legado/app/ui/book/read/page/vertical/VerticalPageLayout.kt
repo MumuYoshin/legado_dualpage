@@ -6,7 +6,6 @@ import android.text.style.ImageSpan
 import android.util.Size
 import androidx.core.text.HtmlCompat
 import androidx.core.text.parseAsHtml
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.AppPattern.noWordCountRegex
 import io.legado.app.data.appDb
@@ -27,14 +26,12 @@ import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.ChapterTitleParser
-import io.legado.app.ui.book.read.page.provider.LayoutProgressListener
 import io.legado.app.ui.book.read.paragraph.ParagraphItems
 import io.legado.app.utils.GSON
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.splitNotBlank
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.util.LinkedList
@@ -268,13 +265,11 @@ internal object VerticalPageFlowGeometry {
 
 internal class VerticalLayoutHost(
     val textChapter: TextChapter,
-    val textPages: MutableList<TextPage>,
     val book: Book,
     val bookContent: BookContent,
     val saveChapterData: Boolean,
     val paragraphItems: ParagraphItems,
-    val channel: Channel<TextPage>,
-    val listenerProvider: () -> LayoutProgressListener?,
+    val publishPage: (TextPage) -> Unit,
     val onFinished: () -> Unit,
 )
 
@@ -289,7 +284,7 @@ internal class VerticalPageLayout(
 
     private val book: Book get() = host.book
     private val textChapter: TextChapter get() = host.textChapter
-    private val textPages: MutableList<TextPage> get() = host.textPages
+    private val textPages get() = textChapter.pages
     private val bookChapter: BookChapter get() = textChapter.chapter
     private val displayTitle: String get() = textChapter.title
     private val paragraphItems: ParagraphItems get() = host.paragraphItems
@@ -940,17 +935,7 @@ internal class VerticalPageLayout(
         textPage.textChapter = textChapter
         justifyLinesHorizontal(textPage, metrics)
         textPage.upRenderHeight()
-        textPages.add(textPage)
-        if (ChapterProvider.hasReviewCountProvider(bookChapter.index)) {
-            ChapterProvider.refreshReviewColumns(textPage, bookChapter.index)
-        }
-        host.channel.trySend(textPage)
-        try {
-            host.listenerProvider()?.onLayoutPageCompleted(textPages.lastIndex, textPage)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            AppLog.put("调用布局进度监听回调出错\n${e.localizedMessage}", e)
-        }
+        host.publishPage(textPage)
     }
 
     private fun newVerticalTextPage(): TextPage {

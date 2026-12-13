@@ -74,7 +74,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -1436,7 +1436,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 saveChapterData = false,
             )
             try {
-                previewChapter.layoutChannel.receiveAsFlow().collect()
+                previewChapter.layoutChannel.consumeAsFlow().collect()
                 ensureActive()
                 val sourceText = chapterText(sourceChapter)
                 val previewText = chapterText(previewChapter)
@@ -1692,7 +1692,7 @@ object ReadBook : CoroutineScope by MainScope() {
                         }
                     }
                     var available = false
-                    for (page in textChapter.layoutChannel) {
+                    textChapter.forEachLayoutPage { page ->
                         withCurrentContent(session, book, contentToken) {
                             val index = page.index
                             val positionReady = resolvePendingPdfJump(book, textChapter, page) &&
@@ -1742,7 +1742,7 @@ object ReadBook : CoroutineScope by MainScope() {
                             observeHighlightRuleLayout(textChapter)
                         }
                     }
-                    textChapter.layoutChannel.receiveAsFlow().collect {
+                    textChapter.layoutChannel.consumeAsFlow().collect {
                         ensureContentCurrent(session, book, contentToken)
                     }
                     withCurrentContent(session, book, contentToken) {
@@ -1765,7 +1765,7 @@ object ReadBook : CoroutineScope by MainScope() {
                             observeHighlightRuleLayout(textChapter)
                         }
                     }
-                    for (page in textChapter.layoutChannel) {
+                    textChapter.forEachLayoutPage { page ->
                         withCurrentContent(session, book, contentToken) {
                             if (page.index <= 1 && upContent) {
                                 callBack?.upContent(
@@ -1832,7 +1832,7 @@ object ReadBook : CoroutineScope by MainScope() {
                         }
                     }
                     var available = false
-                    for (page in textChapter.layoutChannel) {
+                    textChapter.forEachLayoutPage { page ->
                         withCurrentContent(session, book, contentToken) {
                             val index = page.index
                             val positionReady = resolvePendingPdfJump(book, textChapter, page) &&
@@ -1881,7 +1881,7 @@ object ReadBook : CoroutineScope by MainScope() {
                             observeHighlightRuleLayout(textChapter)
                         }
                     }
-                    textChapter.layoutChannel.receiveAsFlow().collect {
+                    textChapter.layoutChannel.consumeAsFlow().collect {
                         ensureContentCurrent(session, book, contentToken)
                     }
                     withCurrentContent(session, book, contentToken) {
@@ -1903,7 +1903,7 @@ object ReadBook : CoroutineScope by MainScope() {
                             observeHighlightRuleLayout(textChapter)
                         }
                     }
-                    for (page in textChapter.layoutChannel) {
+                    textChapter.forEachLayoutPage { page ->
                         withCurrentContent(session, book, contentToken) {
                             if (page.index <= 1 && upContent) {
                                 callBack?.upContent(

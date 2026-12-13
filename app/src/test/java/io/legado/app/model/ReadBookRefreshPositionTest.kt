@@ -81,7 +81,7 @@ class ReadBookRefreshPositionTest {
 
         assertOrder(
             loadCurrentChapter,
-            "for (page in textChapter.layoutChannel)",
+            "textChapter.forEachLayoutPage { page ->",
             "resolvePendingHighlightAnchor(book, textChapter)"
         )
         assertFalse(anchorResolver.contains("textChapter.isCompleted"))

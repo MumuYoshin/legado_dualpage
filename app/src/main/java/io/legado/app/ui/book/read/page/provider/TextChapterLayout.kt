@@ -39,7 +39,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -76,7 +75,6 @@ import io.legado.app.utils.fromJsonObject
 class TextChapterLayout(
     scope: CoroutineScope,
     private val textChapter: TextChapter,
-    private val textPages: MutableList<TextPage>,
     private val book: Book,
     private val bookContent: BookContent,
     private val saveChapterData: Boolean,
@@ -122,6 +120,7 @@ class TextChapterLayout(
     private val stringBuilder = StringBuilder()
     private val paragraphItems = ParagraphItems()
 
+    private val textPages get() = textChapter.pages
     private val bookChapter inline get() = textChapter.chapter
     private val displayTitle inline get() = textChapter.title
     private val chaptersSize inline get() = textChapter.chaptersSize
@@ -187,13 +186,13 @@ class TextChapterLayout(
     private var absStartX = paddingLeft
     private var floatArray = FloatArray(128)
 
-    private var isCompleted = false
     private val job: Coroutine<*>
 
+    @Volatile
     var exception: Throwable? = null
 
-    var channel = Channel<TextPage>(Channel.UNLIMITED)
-
+    internal val updates = LayoutPageUpdates({ textChapter.pages }, TextPage::index)
+    val channel get() = updates.channel
 
     init {
         job = Coroutine.async(
@@ -211,17 +210,27 @@ class TextChapterLayout(
         }.onError {
             exception = it
             onException(it)
-        }.onCancel {
-            channel.cancel()
-        }.onFinally {
-            isCompleted = true
+        }
+        updates.onCancelled {
+            // A reader can leave while the writer is waiting for an image, not publishing.
+            listener = null
+            textChapter.listener = null
+            job.cancel()
+        }
+        // Also runs if the parent was cancelled before the lazy job started.
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                listener = null
+                updates.close(cause)
+            }
         }
         job.start()
     }
 
     fun cancel() {
-        job.cancel()
         listener = null
+        job.cancel()
+        channel.cancel()
     }
 
     fun withHighlightSpacing(scope: CoroutineScope, spacing: HighlightSpacing): TextChapter =
@@ -272,13 +281,19 @@ class TextChapterLayout(
         textPage.textChapter = textChapter
         textPage.upLinesPosition()
         textPage.upRenderHeight()
-        textPages.add(textPage)
+        publishPage(textPage)
+    }
+
+    private fun publishPage(textPage: TextPage) {
+        textChapter.appendPage(textPage)
         if (ChapterProvider.hasReviewCountProvider(bookChapter.index)) {
             ChapterProvider.refreshReviewColumns(textPage, bookChapter.index)
         }
-        channel.trySend(textPage)
+        updates.publish(textPage)
         try {
-            listener?.onLayoutPageCompleted(textPages.lastIndex, textPage)
+            listener?.onLayoutPageCompleted(textPage.index, textPage)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             AppLog.put("调用布局进度监听回调出错\n${e.localizedMessage}", e)
@@ -294,12 +309,12 @@ class TextChapterLayout(
         } finally {
             listener = null
             // Publish completion and paragraph items before the sole channel consumer resumes.
-            channel.close()
+            updates.close()
         }
     }
 
     private fun onException(e: Throwable) {
-        channel.close(e)
+        updates.close(e)
         if (e is CancellationException) {
             listener = null
             return
@@ -327,13 +342,11 @@ class TextChapterLayout(
             checkNotNull(verticalMetrics) { "Missing vertical metrics for layout revision $layoutRevision" }
             val host = VerticalLayoutHost(
                 textChapter = textChapter,
-                textPages = textPages,
                 book = book,
                 bookContent = bookContent,
                 saveChapterData = saveChapterData,
                 paragraphItems = paragraphItems,
-                channel = channel,
-                listenerProvider = { listener },
+                publishPage = ::publishPage,
                 onFinished = { onCompleted() },
             )
             VerticalPageLayout(host, verticalMetrics).layoutChapter()
@@ -1459,7 +1472,7 @@ class TextChapterLayout(
     }
 
     private fun calcTextLinePosition(
-        textPages: MutableList<TextPage>,
+        textPages: List<TextPage>,
         textLine: TextLine,
         sbLength: Int
     ) {
