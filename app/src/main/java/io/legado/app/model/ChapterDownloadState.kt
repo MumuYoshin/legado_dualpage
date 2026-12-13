@@ -7,6 +7,9 @@ internal class ChapterDownloadState {
     class Ticket internal constructor(val index: Int, internal var manualRequested: Boolean) {
         // null means that the owner stopped or a batch missed this chapter: callers may retry.
         val result = CompletableDeferred<Result<String>?>()
+        // Published with result; a waiter may belong to a later opening of this URL.
+        var resultSession: ReaderSession? = null
+            internal set
     }
 
     private val waiting = linkedSetOf<Int>()
@@ -97,11 +100,13 @@ internal class ChapterDownloadState {
         retryManual: Boolean = true,
         fallback: Boolean = false,
         manualComplete: () -> Boolean = { true },
+        session: ReaderSession? = null,
         onFinished: () -> Unit = {},
     ): Boolean {
         synchronized(this) {
             if (running[ticket.index] !== ticket) return false
             onFinished()
+            ticket.resultSession = session
             running.remove(ticket.index)
             if (result?.isSuccess == true) {
                 batchFallback.remove(ticket.index)

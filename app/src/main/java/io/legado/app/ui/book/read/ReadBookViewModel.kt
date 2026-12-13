@@ -33,6 +33,7 @@ import io.legado.app.model.ImageProvider
 import io.legado.app.model.CacheBook
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.model.ReaderSession
 import io.legado.app.model.SourceCallBack
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
@@ -154,46 +155,49 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         } else {
             ReadBook.resetData(book)
         }
+        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return
         isInitFinish = true
-        if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
+        if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(request)) {
             return
         }
+        if (!ReadBook.isCurrent(request.session)) return
         if (book.isLocal && !checkLocalBookFileExist(book)) {
             return
         }
-        if ((ReadBook.chapterSize == 0 || book.isLocalModified()) && !loadChapterListAwait(book)) {
-            return
-        }
-        ReadBook.upMsg(null)
-        if (!isSameBook) {
-            ReadBook.loadContent(
-                resetPageOffset = true,
-                readPositionVersion = ReadBook.callBack?.readPositionVersion(),
-            ) {
-                ReadBook.bookSource?.let {
-                    SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
+        val session = if (ReadBook.chapterSize == 0 || book.isLocalModified()) {
+            loadChapterListAwait(request) ?: return
+        } else request.session
+        ReadBook.withSession(session) {
+            ReadBook.upMsg(null)
+            if (!isSameBook) {
+                ReadBook.loadContent(
+                    resetPageOffset = true,
+                    readPositionVersion = ReadBook.callBack?.readPositionVersion(),
+                ) {
+                    request.source?.let {
+                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
+                    }
                 }
-            }
-        } else {
-            ReadBook.loadOrUpContent {
-                ReadBook.bookSource?.let {
-                    SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
-                }
-            }
-        }
-        if (ReadBook.chapterChanged) {
-            // 有章节跳转不同步阅读进度
-            ReadBook.chapterChanged = false
-        } else if (!(isSameBook && BaseReadAloudService.isRun) && ReadBook.inBookshelf) {
-            if (AppConfig.syncBookProgressPlus) {
-                ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
             } else {
-                syncBookProgress(book)
+                ReadBook.loadOrUpContent {
+                    request.source?.let {
+                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, book, ReadBook.curTextChapter?.chapter)
+                    }
+                }
             }
-        }
-        if (!book.isLocal && ReadBook.bookSource == null) {
-            autoChangeSource(book.name, book.author)
-            return
+            if (ReadBook.chapterChanged) {
+                // 有章节跳转不同步阅读进度
+                ReadBook.chapterChanged = false
+            } else if (!(isSameBook && BaseReadAloudService.isRun) && ReadBook.inBookshelf) {
+                if (AppConfig.syncBookProgressPlus) {
+                    ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
+                } else {
+                    syncBookProgress(book)
+                }
+            }
+            if (!book.isLocal && ReadBook.bookSource == null) {
+                autoChangeSource(book.name, book.author)
+            }
         }
     }
 
@@ -213,14 +217,17 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 加载详情页
      */
-    private suspend fun loadBookInfo(book: Book): Boolean {
-        val source = ReadBook.bookSource ?: return true
+    private suspend fun loadBookInfo(request: ReadBook.ReaderRequest): Boolean {
+        val book = request.book
+        val source = request.source ?: return true
         try {
             WebBook.getBookInfoAwait(source, book, canReName = false)
             return true
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
-            ReadBook.upMsg("详情页出错: ${e.localizedMessage}")
+            ReadBook.withSession(request.session) {
+                ReadBook.upMsg("详情页出错: ${e.localizedMessage}")
+            }
             return false
         }
     }
@@ -229,23 +236,23 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 加载目录
      */
     fun loadChapterList(book: Book) {
+        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return
         execute {
-            if (loadChapterListAwait(book)) {
-                ReadBook.upMsg(null)
-            }
+            val session = loadChapterListAwait(request) ?: return@execute
+            ReadBook.withSession(session) { ReadBook.upMsg(null) }
         }
     }
 
-    private suspend fun loadChapterListAwait(book: Book): Boolean {
+    private suspend fun loadChapterListAwait(request: ReadBook.ReaderRequest): ReaderSession? {
+        val book = request.book
         if (book.isLocal) {
             kotlin.runCatching {
                 LocalBook.getChapterList(book).let {
                     appDb.bookChapterDao.delByBook(book.bookUrl)
                     appDb.bookChapterDao.insert(*it.toTypedArray())
                     book.update()
-                    ReadBook.onChapterListUpdated(book)
+                    return ReadBook.publishChapterList(request)
                 }
-                return true
             }.onFailure {
                 when (it) {
                     is SecurityException, is FileNotFoundException -> {
@@ -254,13 +261,15 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
 
                     else -> {
                         AppLog.put("LoadTocError:${it.localizedMessage}", it)
-                        ReadBook.upMsg("LoadTocError:${it.localizedMessage}")
+                        ReadBook.withSession(request.session) {
+                            ReadBook.upMsg("LoadTocError:${it.localizedMessage}")
+                        }
                     }
                 }
-                return false
+                return null
             }
         } else {
-            ReadBook.bookSource?.let {
+            request.source?.let {
                 val oldBook = book.copy()
                 WebBook.getChapterListAwait(it, book, true)
                     .onSuccess { cList ->
@@ -272,16 +281,17 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                         }
                         appDb.bookChapterDao.delByBook(oldBook.bookUrl)
                         appDb.bookChapterDao.insert(*cList.toTypedArray())
-                        ReadBook.onChapterListUpdated(book)
-                        return true
+                        return ReadBook.publishChapterList(request)
                     }.onFailure {
                         currentCoroutineContext().ensureActive()
-                        ReadBook.upMsg(context.getString(R.string.error_load_toc))
-                        return false
+                        ReadBook.withSession(request.session) {
+                            ReadBook.upMsg(context.getString(R.string.error_load_toc))
+                        }
+                        return null
                     }
             }
         }
-        return true
+        return request.session
     }
 
     /**
@@ -292,6 +302,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         alertSync: ((progress: BookProgress) -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
         execute {
             AppWebDav.getBookProgress(book)
         }.onError {
@@ -305,11 +316,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 (progress.durChapterIndex == book.durChapterIndex
                         && progress.durChapterPos < book.durChapterPos)
             ) {
-                alertSync?.invoke(progress)
+                ReadBook.withSession(session) { alertSync?.invoke(progress) }
             } else if (progress.durChapterIndex < book.simulatedTotalChapterNum()) {
-                ReadBook.setProgress(progress)
-                AppLog.put("自动同步阅读进度成功《${book.name}》 ${progress.durChapterTitle}")
-                context.toastOnUi("已同步最新阅读进度")
+                ReadBook.withSession(session) {
+                    ReadBook.setProgress(progress)
+                    AppLog.put("自动同步阅读进度成功《${book.name}》 ${progress.durChapterTitle}")
+                    context.toastOnUi("已同步最新阅读进度")
+                }
             }
         }
     }
@@ -434,16 +447,19 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     fun upBookSource(success: (() -> Unit)?) {
+        val request = ReadBook.readerRequest() ?: return
         execute {
-            ReadBook.book?.let { book ->
-                ReadBook.bookSource = appDb.bookSourceDao.getBookSource(book.origin)
+            appDb.bookSourceDao.getBookSource(request.book.origin)
+        }.onSuccess { source ->
+            ReadBook.withSession(request.session) {
+                ReadBook.bookSource = source
+                success?.invoke()
             }
-        }.onSuccess {
-            success?.invoke()
         }
     }
 
     fun refreshContentDur(book: Book) {
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
         val index = ReadBook.durChapterIndex
         execute {
             appDb.bookChapterDao.getChapter(book.bookUrl, index)
@@ -451,7 +467,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                     BookHelp.delContent(book, chapter)
                     CacheBook.invalidateChapters(book.bookUrl, index..index)
                     withContext(Main) {
-                        if (ReadBook.book?.bookUrl == book.bookUrl) {
+                        ReadBook.withSession(session) {
                             ReadBook.clearResourceChapters(index..index)
                             ReadBook.loadContent(index, resetPageOffset = false)
                         }
@@ -467,7 +483,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     fun refreshResources(book: Book, includePreloaded: Boolean) {
-        val source = ReadBook.bookSource ?: return
+        val request = ReadBook.readerRequest()?.takeIf { it.session.bookUrl == book.bookUrl } ?: return
+        val session = request.session
+        val source = request.source ?: return
         val currentIndex = ReadBook.durChapterIndex
         val before = if (includePreloaded) maxOf(1, minOf(5, AppConfig.preDownloadNum)) else 0
         val after = if (includePreloaded) maxOf(1, AppConfig.preDownloadNum) else 0
@@ -482,13 +500,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 chapters.sortedBy { kotlin.math.abs(it.index - currentIndex) }, oldImages, generation,
                 onPublished = {
                     CacheBook.invalidateChapters(book.bookUrl, indexes)
-                    if (ReadBook.book?.bookUrl == book.bookUrl) {
+                    ReadBook.withSession(session) {
                         ReadBook.clearResourceChapters(indexes)
                         ReadBook.callBack?.upContent()
                         if (ReadBook.durChapterIndex in indexes) ReadBook.loadContent(false)
                     }
                 }) {
-                ReadBook.book?.bookUrl == book.bookUrl
+                ReadBook.isCurrent(session)
             }
         }.onError {
             AppLog.put("刷新资源失败\n${it.localizedMessage}", it, true)
@@ -508,6 +526,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     fun refreshContentAfter(book: Book) {
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
         val indexes = ReadBook.durChapterIndex until book.totalChapterNum
         execute {
             appDb.bookChapterDao.getChapterList(
@@ -519,7 +538,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             }
             CacheBook.invalidateChapters(book.bookUrl, indexes)
             withContext(Main) {
-                if (ReadBook.book?.bookUrl == book.bookUrl) {
+                ReadBook.withSession(session) {
                     ReadBook.clearResourceChapters(indexes)
                     ReadBook.loadContent(false)
                 }
@@ -528,9 +547,10 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     fun refreshContentAll(book: Book) {
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
         execute {
             BookHelp.clearCache(book)
-            ReadBook.loadContent(false)
+            ReadBook.withSession(session) { ReadBook.loadContent(false) }
         }
     }
 
@@ -538,11 +558,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 保存内容
      */
     fun saveContent(book: Book, content: String) {
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
+        val index = ReadBook.durChapterIndex
         execute {
-            appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
+            appDb.bookChapterDao.getChapter(session.bookUrl, index)
                 ?.let { chapter ->
                     BookHelp.saveText(book, chapter, content)
-                    ReadBook.loadContent(ReadBook.durChapterIndex, resetPageOffset = false)
+                    ReadBook.withSession(session) { ReadBook.loadContent(index, resetPageOffset = false) }
                 }
         }
     }
@@ -551,13 +573,17 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 反转内容
      */
     fun reverseContent(book: Book) {
+        val session = ReadBook.sessionFor(book.bookUrl) ?: return
         val chapterIndex = ReadBook.durChapterIndex
         execute {
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
                 ?: return@execute
-            if (BookHelp.reverseContent(book, chapter) &&
-                ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapterIndex) {
-                ReadBook.loadContent(chapterIndex, resetPageOffset = false)
+            if (BookHelp.reverseContent(book, chapter)) {
+                ReadBook.withSession(session) {
+                    if (ReadBook.durChapterIndex == chapterIndex) {
+                        ReadBook.loadContent(chapterIndex, resetPageOffset = false)
+                    }
+                }
             }
         }
     }
