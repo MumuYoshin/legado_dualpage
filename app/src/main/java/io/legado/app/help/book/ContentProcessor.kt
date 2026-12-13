@@ -19,6 +19,7 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import splitties.init.appCtx
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.regex.Pattern
 
@@ -63,20 +64,23 @@ internal fun processBookParagraphs(
 
 class ContentProcessor private constructor(
     private val bookName: String,
-    private val bookOrigin: String
+    private val bookOrigin: String,
+    book: Book?,
 ) {
 
     companion object {
-        private val processors = hashMapOf<String, WeakReference<ContentProcessor>>()
+        private val processors = ConcurrentHashMap<String, WeakReference<ContentProcessor>>()
         private val isAndroid8 = Build.VERSION.SDK_INT in 26..27
 
-        fun get(book: Book) = get(book.name, book.origin)
+        fun get(book: Book) = get(book.name, book.origin, book)
 
-        fun get(bookName: String, bookOrigin: String): ContentProcessor {
+        fun get(bookName: String, bookOrigin: String) = get(bookName, bookOrigin, null)
+
+        private fun get(bookName: String, bookOrigin: String, book: Book?): ContentProcessor {
             val processorWr = processors[bookName + bookOrigin]
             var processor: ContentProcessor? = processorWr?.get()
             if (processor == null) {
-                processor = ContentProcessor(bookName, bookOrigin)
+                processor = ContentProcessor(bookName, bookOrigin, book)
                 processors[bookName + bookOrigin] = WeakReference(processor)
             }
             return processor
@@ -96,7 +100,7 @@ class ContentProcessor private constructor(
 
     init {
         upReplaceRules()
-        upRemoveSameTitle()
+        upRemoveSameTitle(book)
     }
 
     fun upReplaceRules() {
@@ -110,8 +114,8 @@ class ContentProcessor private constructor(
         }
     }
 
-    private fun upRemoveSameTitle() {
-        val book = appDb.bookDao.getBookByOrigin(bookName, bookOrigin) ?: return
+    private fun upRemoveSameTitle(loadedBook: Book?) {
+        val book = loadedBook ?: appDb.bookDao.getBookByOrigin(bookName, bookOrigin) ?: return
         removeSameTitleCache.clear()
         val files = BookHelp.getChapterFiles(book).filter {
             it.endsWith("nr")

@@ -54,7 +54,10 @@ object ReadAloud {
     const val ACTION_PARAGRAPH_CHAPTER = "paragraphChapter"
     var httpTTS: HttpTTS? = null
     val ttsEngine get() = ReadBook.book?.getTtsEngine() ?: AppConfig.ttsEngine
-    private var aloudClass: Class<*> = getReadAloudClass()
+    // Restoring the reader controls only needs playback state, not a blocking HTTP TTS lookup.
+    @Volatile
+    private var playbackService = lazy { getReadAloudClass() }
+    private val aloudClass get() = playbackService.value
 
     val followReadAloudPosition: Boolean
         get() = BaseReadAloudService.followReadAloudPosition
@@ -88,9 +91,14 @@ object ReadAloud {
         return TTSReadAloudService::class.java
     }
 
+    /** Resolve the engine on the startup IO dispatcher before an automatic playback request. */
+    internal fun preparePlayback() {
+        playbackService.value
+    }
+
     fun upReadAloudClass() {
         stop(appCtx)
-        aloudClass = getReadAloudClass()
+        playbackService = lazyOf(getReadAloudClass())
     }
 
     fun play(

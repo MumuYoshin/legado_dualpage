@@ -267,8 +267,10 @@ object ReadBook : CoroutineScope by MainScope() {
 
     // Invalidate the old generation *before* cancellation (which itself triggers callbacks).
     // Do not expose the new session to readers until the book and its source are both ready.
-    private fun openSession(book: Book, update: Boolean, onReady: () -> Unit) {
+    private fun openSession(book: Book, update: Boolean, startup: Job?, onReady: () -> Unit) {
         val session = synchronized(this) {
+            // A cancelled startup must not invalidate a newer session, even for the same URL.
+            startup?.ensureActive()
             opening = true
             checkNotNull(prefetchState.reset(book.bookUrl))
         }
@@ -278,7 +280,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (!prefetchState.isCurrent(session)) return
                 releaseAndCancel()
             }
-            prepareSession(session, book, update, onReady)
+            prepareSession(session, book, update, startup, onReady)
         } finally {
             synchronized(this) {
                 // Don't leave a partial session available if initialization failed.
@@ -287,12 +289,18 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private fun prepareSession(session: ReaderSession, book: Book, update: Boolean, onReady: () -> Unit) {
+    private fun prepareSession(
+        session: ReaderSession, book: Book, update: Boolean, startup: Job?, onReady: () -> Unit,
+    ) {
+        startup?.ensureActive()
         val count = appDb.bookChapterDao.getChapterCount(session.bookUrl)
         val source = if (book.isLocal) null else appDb.bookSourceDao.getBookSource(book.origin)
         val manual = appDb.bookHighlightDao.getByBook(session.bookUrl)
         val rules = appDb.highlightRuleDao.findEnabledByBook(book.name, book.origin)
+        // A cold processor loads replacement rules. Do not hold the reader monitor during IO.
+        val processor = ContentProcessor.get(book)
         synchronized(this) {
+            startup?.ensureActive()
             if (!prefetchState.isCurrent(session)) return
             check(session.bookUrl == book.bookUrl) { "Book URL changed while opening the reader" }
             synchronized(readRecordLock) {
@@ -300,8 +308,10 @@ object ReadBook : CoroutineScope by MainScope() {
                     if (update) upReadTime()
                     resetReadRecord(book)
                 }
+                startup?.ensureActive()
                 activeBook = book
             }
+            contentProcessor = processor
             applyHighlights(manual)
             applyHighlightRules(book, rules)
             chapterSize = count
@@ -312,10 +322,11 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    fun resetData(book: Book) {
+    fun resetData(book: Book) = resetData(book, startup = null)
+
+    internal fun resetData(book: Book, startup: Job?) {
         val positionAnchor = pendingHighlightAnchor
-        openSession(book, update = false) {
-            contentProcessor = ContentProcessor.get(book)
+        openSession(book, update = false, startup = startup) {
             durChapterIndex = book.durChapterIndex
             durChapterPos = book.durChapterPos
             isLocalBook = book.isLocal
@@ -754,9 +765,9 @@ object ReadBook : CoroutineScope by MainScope() {
         appCtx.putPrefString(PreferKey.highlightLastStyle, GSON.toJson(style.normalized()))
     }
 
-    fun upData(book: Book) {
-        if (activeBook?.bookUrl != book.bookUrl) return resetData(book)
-        openSession(book, update = true) {
+    fun upData(book: Book, startup: Job? = null) {
+        if (activeBook?.bookUrl != book.bookUrl) return resetData(book, startup)
+        openSession(book, update = true, startup = startup) {
             if (durChapterIndex != book.durChapterIndex) {
                 durChapterIndex = book.durChapterIndex
                 durChapterPos = book.durChapterPos
@@ -801,14 +812,9 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     fun upReadBookConfig(book: Book) {
-        val oldIndex = ReadBookConfig.styleSelect
+        // The startup job applies the style synchronously on Main before opening the book.
+        // Posting UP_CONFIG here could reload the previous book or race the first layout.
         ReadBookConfig.isComic = book.isImage
-        if (oldIndex != ReadBookConfig.styleSelect) {
-            postEvent(EventBus.UP_CONFIG, arrayListOf(1, 2, 5))
-            if (AppConfig.readBarStyleFollowPage) {
-                postEvent(EventBus.UPDATE_READ_ACTION_BAR, true)
-            }
-        }
     }
 
     fun setProgress(progress: BookProgress) {
@@ -2029,7 +2035,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 book.durChapterPos = chapterPosition
                 book.config.paragraphAnchor = anchor
                 book.durChapterTitle = chapter.getDisplayTitle(
-                    ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
+                    ContentProcessor.get(book).getTitleReplaceRules(),
                     book.getUseReplaceRule(),
                     replaceBook = book.toReplaceBook()
                 )
@@ -2070,7 +2076,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (!pageChanged || chapterChanged) {
                     appDb.bookChapterDao.getChapter(book.bookUrl, durChapterIndex)?.let {
                         book.durChapterTitle = it.getDisplayTitle(
-                            ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
+                            ContentProcessor.get(book).getTitleReplaceRules(),
                             book.getUseReplaceRule(),
                             replaceBook = book.toReplaceBook()
                         )

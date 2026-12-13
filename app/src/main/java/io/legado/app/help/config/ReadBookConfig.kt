@@ -223,6 +223,7 @@ object ReadBookConfig {
             if (changed) ResourceThemeGeneration.changed()
         }
 
+    @Volatile
     var isComic: Boolean = false
     var bg: Drawable? = null
     var bgMeanColor: Int = 0

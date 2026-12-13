@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.viewModelScope
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppLog
@@ -27,7 +28,6 @@ import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
-import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.CacheBook
@@ -52,8 +52,11 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.runOnUI
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers.Main
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
@@ -76,6 +79,7 @@ data class ReaderSourceReimport(val bookUrl: String, val sourceUrl: String, val 
  */
 class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     val permissionDenialLiveData = MutableLiveData<Int>()
+    @Volatile
     var isInitFinish = false
     var searchContentQuery = ""
     var searchResultList: List<SearchResult>? = null
@@ -91,127 +95,145 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         AppConfig.detectClickArea()
     }
 
-    fun initReadBookConfig(intent: Intent) {
-        val bookUrl = intent.getStringExtra("bookUrl")
-        val book = when {
-            bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
-            else -> appDb.bookDao.getBook(bookUrl)
-        } ?: return
-        ReadBook.upReadBookConfig(book)
-    }
-
-    /**
-     * 初始化
-     */
-    fun initData(intent: Intent, success: (() -> Unit)? = null) {
-        execute {
-            ReadBook.inBookshelf = intent.getBooleanExtra("inBookshelf", true)
-            val hasHighlightTarget =
-                intent.hasExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
-            ReadBook.chapterChanged =
-                intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget
+    /** Called from the Activity's startup job, including when the ViewModel survives recreation. */
+    suspend fun initData(intent: Intent, applyStyle: () -> Unit) {
+        try {
             val bookUrl = intent.getStringExtra("bookUrl")
-            val book = when {
-                bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
-                else -> appDb.bookDao.getBook(bookUrl)
-            } ?: ReadBook.book
-            if (book == null) {
+            val inBookshelf = intent.getBooleanExtra("inBookshelf", true)
+            val readAloud = intent.getBooleanExtra("readAloud", false)
+            val hasHighlightTarget = intent.hasExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
+            val chapterChanged = intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget
+            val found = openReaderBook(
+                lookup = {
+                    if (bookUrl.isNullOrEmpty()) appDb.bookDao.lastReadBook
+                    else appDb.bookDao.getBook(bookUrl)
+                },
+                configure = ReadBook::upReadBookConfig,
+                applyStyle = applyStyle,
+            ) { book ->
+                initBook(book, inBookshelf, chapterChanged, readAloud) {
+                    openInitialChapter(intent, hasHighlightTarget)
+                    ReadBook.saveRead()
+                }
+            }
+            if (!found) {
                 ReadBook.upMsg(context.getString(R.string.no_book))
                 AppLog.put("未找到书籍\nbookUrl:$bookUrl")
-                return@execute false
             }
-            if (!initBook(book)) return@execute false
-            val index = intent.getIntExtra("index", -1)
-            val chapterPos = intent.getIntExtra("chapterPos", -1)
-            val highlightLayoutTitleLength = intent.takeIf { hasHighlightTarget }
-                ?.getIntExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH, -1)
-            val highlightAnchorText = intent.takeIf { hasHighlightTarget }
-                ?.getStringExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
-            if (index >= 0 && chapterPos >= 0) { //从目录定位正文，有进度传递
-                if (hasHighlightTarget) {
-                    intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
-                    intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
-                    intent.removeExtra("index")
-                    intent.removeExtra("chapterPos")
-                }
-                ReadBook.saveCurrentBookProgress() //启用恢复进度提示
-                openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText)
-            }
-            true
-        }.onSuccess { initialized ->
-            if (initialized) {
-                success?.invoke()
-                ReadBook.saveRead()
-            }
-        }.onError {
-            val msg = "初始化数据失败\n${it.localizedMessage}"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            val msg = "初始化数据失败\n${e.localizedMessage}"
             ReadBook.upMsg(msg)
-            AppLog.put(msg, it)
+            AppLog.put(msg, e)
         }
     }
 
-    private suspend fun initBook(book: Book): Boolean {
+    private fun openInitialChapter(intent: Intent, hasHighlightTarget: Boolean) {
+        val index = intent.getIntExtra("index", -1)
+        val chapterPos = intent.getIntExtra("chapterPos", -1)
+        val highlightLayoutTitleLength = intent.takeIf { hasHighlightTarget }
+            ?.getIntExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH, -1)
+        val highlightAnchorText = intent.takeIf { hasHighlightTarget }
+            ?.getStringExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
+        if (index >= 0 && chapterPos >= 0) { //从目录定位正文，有进度传递
+            if (hasHighlightTarget) {
+                intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
+                intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
+                intent.removeExtra("index")
+                intent.removeExtra("chapterPos")
+            }
+            ReadBook.saveCurrentBookProgress() //启用恢复进度提示
+            openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText)
+        }
+    }
+
+    private suspend fun initBook(
+        book: Book,
+        inBookshelf: Boolean,
+        chapterChanged: Boolean,
+        readAloud: Boolean,
+        onReady: () -> Unit,
+    ) {
+        val scope = CoroutineScope(currentCoroutineContext())
+        val startup = scope.coroutineContext.job
         val isSameBook = ReadBook.book?.bookUrl == book.bookUrl
         if (isSameBook) {
-            ReadBook.upData(book)
+            ReadBook.upData(book, startup)
         } else {
-            ReadBook.resetData(book)
+            ReadBook.resetData(book, startup)
         }
-        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return false
-        if (book.isLocal && !checkLocalBookFileExist(book)) return false
+        startup.ensureActive()
+        val request = ReadBook.readerRequest()?.takeIf { it.book === book } ?: return
+        ReadBook.withSession(request.session) {
+            startup.ensureActive()
+            ReadBook.inBookshelf = inBookshelf
+            ReadBook.chapterChanged = chapterChanged
+        }
+        if (book.isLocal && !checkLocalBookFileExist(book, startup)) return
+        if (readAloud) ReadAloud.preparePlayback()
         // Without a source, initialization falls through to autoChangeSource, not a TOC write.
         val needsChapters = (book.isLocal || request.source != null) &&
             (ReadBook.chapterSize == 0 || book.isLocalModified())
         val candidate = if (needsChapters) book.copyForChapterList() else book
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(request, candidate)) {
-            return false
+            return
         }
-        if (!ReadBook.isCurrent(request.session)) return false
+        startup.ensureActive()
+        if (!ReadBook.isCurrent(request.session)) return
         val session = if (needsChapters) {
-            loadChapterListAwait(request, candidate) ?: return false
+            loadChapterListAwait(request, candidate) ?: return
         } else request.session
-        ReadBook.withSession(session) {
-            val active = ReadBook.book ?: return@withSession
-            isInitFinish = true
-            ReadBook.upMsg(null)
-            if (!isSameBook) {
-                ReadBook.loadContent(
-                    resetPageOffset = true,
-                    readPositionVersion = ReadBook.callBack?.readPositionVersion(),
-                ) {
-                    request.source?.let {
-                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
+        // Publish readiness, request content and consume one-shot intent extras together on Main.
+        // A replacement or destroy cancels this dispatch even if a blocking IO call just returned.
+        withContext(Main) {
+            ReadBook.withSession(session) {
+                val active = ReadBook.book ?: return@withSession
+                isInitFinish = true
+                ReadBook.upMsg(null)
+                if (!isSameBook) {
+                    ReadBook.loadContent(
+                        resetPageOffset = true,
+                        readPositionVersion = ReadBook.callBack?.readPositionVersion(),
+                    ) {
+                        request.source?.let {
+                            SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
+                        }
                     }
-                }
-            } else {
-                ReadBook.loadOrUpContent {
-                    request.source?.let {
-                        SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
-                    }
-                }
-            }
-            if (ReadBook.chapterChanged) {
-                // 有章节跳转不同步阅读进度
-                ReadBook.chapterChanged = false
-            } else if (!(isSameBook && BaseReadAloudService.isRun) && ReadBook.inBookshelf) {
-                if (AppConfig.syncBookProgressPlus) {
-                    ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
                 } else {
-                    syncBookProgress(active)
+                    ReadBook.loadOrUpContent {
+                        request.source?.let {
+                            SourceCallBack.callBackBook(SourceCallBack.START_READ, it, active, ReadBook.curTextChapter?.chapter)
+                        }
+                    }
                 }
-            }
-            if (!active.isLocal && ReadBook.bookSource == null) {
-                autoChangeSource(active.name, active.author)
+                if (ReadBook.chapterChanged) {
+                    // 有章节跳转不同步阅读进度
+                    ReadBook.chapterChanged = false
+                } else if (!(isSameBook && BaseReadAloudService.isRun) && ReadBook.inBookshelf) {
+                    if (AppConfig.syncBookProgressPlus) {
+                        ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
+                    } else {
+                        syncBookProgress(active, scope)
+                    }
+                }
+                if (!active.isLocal && ReadBook.bookSource == null) {
+                    autoChangeSource(scope, active.name, active.author)
+                }
+                onReady()
             }
         }
-        return ReadBook.isCurrent(session)
     }
 
-    private fun checkLocalBookFileExist(book: Book): Boolean {
+    private fun checkLocalBookFileExist(book: Book, startup: Job): Boolean {
         try {
             LocalBook.getBookInputStream(book).use {}
             return true
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            startup.ensureActive()
             ReadBook.upMsg("打开本地书籍出错: ${e.localizedMessage}")
             if (e is SecurityException || e is FileNotFoundException) {
                 permissionDenialLiveData.postValue(0)
@@ -290,11 +312,12 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      */
     fun syncBookProgress(
         book: Book,
+        scope: CoroutineScope = viewModelScope,
         alertSync: ((progress: BookProgress) -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
         val session = ReadBook.sessionFor(book.bookUrl) ?: return
-        execute {
+        execute(scope) {
             AppWebDav.getBookProgress(book)
         }.onError {
             AppLog.put("拉取阅读进度失败《${book.name}》\n${it.localizedMessage}", it)
@@ -322,16 +345,25 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 换源
      */
     fun changeTo(book: Book, toc: List<BookChapter>, onSuccess: () -> Unit = {}) {
+        changeTo(viewModelScope, book, toc, onSuccess)
+    }
+
+    private fun changeTo(
+        scope: CoroutineScope, book: Book, toc: List<BookChapter>, onSuccess: () -> Unit,
+    ) {
+        scope.ensureActive()
         changeSourceCoroutine?.cancel()
-        changeSourceCoroutine = execute {
+        changeSourceCoroutine = execute(scope) {
             val oldBook = ReadBook.book
             val replacement = book.copyForChapterList()
             oldBook?.copyForChapterList()?.migrateTo(replacement, toc)
             replacement.removeType(BookType.updateError)
             currentCoroutineContext().ensureActive()
             replaceBookAfterSourceChange(oldBook, replacement, toc, clearActiveReader = false)
+            currentCoroutineContext().ensureActive()
             ReadBook.upReadTime()
-            ReadBook.resetData(replacement)
+            ReadBook.resetData(replacement, currentCoroutineContext().job)
+            currentCoroutineContext().ensureActive()
             ReadBook.upMsg(null)
             ReadBook.loadContent(resetPageOffset = true)
         }.onSuccess {
@@ -345,10 +377,12 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 自动换源
      */
-    private fun autoChangeSource(name: String, author: String) {
+    private fun autoChangeSource(scope: CoroutineScope, name: String, author: String) {
         if (!AppConfig.autoChangeSource) return
-        execute {
+        // Both search and migration belong to this startup, not the retained ViewModel.
+        execute(scope) {
             val sources = appDb.bookSourceDao.allTextEnabledPart
+            currentCoroutineContext().ensureActive()
             flow {
                 for (source in sources) {
                     source.getBookSource()?.let {
@@ -377,10 +411,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 )
                 book to toc
             }.take(1).onEach { (book, toc) ->
-                changeTo(book, toc)
+                changeTo(scope, book, toc) {}
             }.onEmpty {
                 throw NoStackTraceException("没有合适书源")
             }.onCompletion {
+                currentCoroutineContext().ensureActive()
                 ReadBook.upMsg(null)
             }.catch {
                 AppLog.put("自动换源失败\n${it.localizedMessage}", it)

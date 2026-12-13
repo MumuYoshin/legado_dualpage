@@ -301,6 +301,8 @@ abstract class BaseReadBookActivity :
         ReadBook.book?.let { showBookDownloadDialog(it) }
     }
 
+    protected abstract fun startReader()
+
     fun showSimulatedReading() {
         val book = ReadBook.book ?: return
         val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
@@ -350,7 +352,7 @@ abstract class BaseReadBookActivity :
                     book.setReadSimulating(enabled)
                     book.savePreservingCustomCoverUrl()
                     ReadBook.clearTextChapter()
-                    viewModel.initData(intent)
+                    startReader()
                 }
             }
             cancelButton()

@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.MessageQueue
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
@@ -178,6 +179,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -187,6 +189,7 @@ import com.script.rhino.runScriptWithContext
 import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.paramPattern
 import io.legado.app.ui.login.SourceLoginJsExtensions
 import io.legado.app.ui.association.ImportBookSourceDialog
+import kotlin.coroutines.resume
 
 /**
  * 阅读界面
@@ -349,6 +352,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val networkChangedListener by lazy {
         NetworkChangedListener(this)
     }
+    private val startup by lazy { ReaderStartup(lifecycleScope) }
     private var justInitData: Boolean = false
     private var syncDialog: AlertDialog? = null
     private var paragraphModeActive = false
@@ -623,15 +627,40 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
-        viewModel.initReadBookConfig(intent)
         ChapterProvider.clearReviewProviders()
-        binding.readView.doOnLayout {
-            Looper.myQueue().addIdleHandler {
-                viewModel.initData(intent)
-                false
+        startReader()
+    }
+
+    override fun startReader() {
+        val intent = intent
+        justInitData = true
+        startup.start {
+            viewModel.isInitFinish = false
+            suspendCancellableCoroutine<Unit> { ready ->
+                binding.readView.doOnLayout {
+                    if (!ready.isActive) return@doOnLayout
+                    val idle = MessageQueue.IdleHandler {
+                        if (ready.isActive) ready.resume(Unit)
+                        false
+                    }
+                    val queue = Looper.myQueue()
+                    Looper.myQueue().addIdleHandler(idle)
+                    ready.invokeOnCancellation { queue.removeIdleHandler(idle) }
+                }
+            }
+            if (isFinishing || isDestroyed) return@start
+            val previousStyle = ReadBookConfig.styleSelect
+            viewModel.initData(intent) {
+                binding.readView.upBg()
+                binding.readView.upStyle()
+                if (AppConfig.readBarStyleFollowPage && previousStyle != ReadBookConfig.styleSelect) {
+                    binding.readMenu.reset()
+                }
+                upSystemUiVisibility()
+                upBookmarkIndicator()
+                updateParagraphMode()
             }
         }
-        justInitData = true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -646,7 +675,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         editingHighlight = null
         resetBookmarkObserver()
         resetReviewSummaryState()
-        viewModel.initData(intent)
+        startReader()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -679,8 +708,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (bookChanged) {
             bookChanged = false
             ReadBook.callBack = this
-            viewModel.initData(intent)
-            justInitData = true
+            startReader()
         } else {
             //web端阅读时，app处于阅读界面，本地记录会覆盖web保存的进度，在此处恢复
             ReadBook.webBookProgress?.let {
@@ -1793,7 +1821,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun contentLoadFinish() {
         lifecycleScope.launch(Main.immediate) {
             observeBookmarks()
-            if (intent.getBooleanExtra("readAloud", false)) {
+            if (isInitFinish && intent.getBooleanExtra("readAloud", false)) {
                 intent.removeExtra("readAloud")
                 ReadBook.readAloud()
             }
@@ -1859,14 +1887,15 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun upPageAnim(upRecorder: Boolean) {
-        updateParagraphMode()
         lifecycleScope.launch {
+            updateParagraphMode()
             binding.readView.upPageAnim(upRecorder)
             upBookmarkIndicator()
         }
     }
 
     override fun notifyBookChanged() {
+        startup.cancel()
         bookChanged = true
         if (!ReadBook.inBookshelf) {
             viewModel.removeFromBookshelf { super.finish() }
@@ -3192,10 +3221,12 @@ class ReadBookActivity : BaseReadBookActivity(),
         bookmarkJob?.cancel()
         bookmarkBookKey = bookKey
         bookmarks = emptyList()
-        bookmarkJob = lifecycleScope.launch {
-            appDb.bookmarkDao.flowByBook(book.name, book.author).collect {
-                bookmarks = it
-                upBookmarkIndicator()
+        bookmarkJob = lifecycleScope.launch(IO) {
+            appDb.bookmarkDao.flowByBook(book.name, book.author).collect { result ->
+                withContext(Main) {
+                    bookmarks = result
+                    upBookmarkIndicator()
+                }
             }
         }
     }
@@ -3311,6 +3342,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onDestroy() {
+        startup.cancel()
         if (ReadBook.paragraphReaderVisibleSession == paragraphReaderSession) {
             ReadBook.paragraphReaderVisibleSession = 0L
         }
