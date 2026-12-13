@@ -97,6 +97,9 @@ import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.changesource.ChangeChapterSourceDialog
 import io.legado.app.ui.book.info.BookInfoActivity
+import io.legado.app.ui.book.read.ReaderInputController.Key
+import io.legado.app.ui.book.read.ReaderProgressCoordinator.BackupJob
+import io.legado.app.ui.book.read.ReaderProgressCoordinator.SyncAction
 import io.legado.app.ui.book.read.compose.ReaderOverlayController
 import io.legado.app.ui.book.read.config.AutoReadDialog
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
@@ -143,8 +146,6 @@ import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.popupActionMenu
 import io.legado.app.utils.ACache
 import io.legado.app.utils.ColorUtils
-import io.legado.app.utils.Debounce
-import io.legado.app.utils.LogUtils
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.buildMainHandler
@@ -167,7 +168,6 @@ import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.sysScreenOffTime
-import io.legado.app.utils.throttle
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.visible
 import kotlinx.coroutines.CancellationException
@@ -259,7 +259,6 @@ class ReadBookActivity : BaseReadBookActivity(),
                 viewModel.searchResultIndex = index
                 binding.searchMenu.updateSearchResultIndex(index)
                 binding.searchMenu.selectedSearchResult?.let { currentResult ->
-                    ReadBook.saveCurrentBookProgress() //退出全文搜索恢复此时进度
                     skipToSearch(currentResult)
                     showActionMenu()
                 }
@@ -281,12 +280,10 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
     private var menu: Menu? = null
-    private var backupJob: Job? = null
     private var bookmarkJob: Job? = null
     private var replacePreviewJob: Job? = null
     private var openSearchJob: Job? = null
     private var searchJumpJob: Job? = null
-    private var searchJumpGeneration = 0L
     private var replacePreviewGeneration = 0L
     private val bookmarkToggleMutex = Mutex()
     private var bookmarkTogglePending = false
@@ -315,8 +312,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     override val pageDelegate get() = binding.readView.pageDelegate
     override val headerHeight: Int get() = binding.readView.curPage.headerHeight
     override val imgBgPaddingStart: Int get() = binding.readView.curPage.imgBgPaddingStart
-    private val nextPageDebounce by lazy { Debounce { keyPage(PageDirection.NEXT) } }
-    private val prevPageDebounce by lazy { Debounce { keyPage(PageDirection.PREV) } }
+    private val handler by lazy { buildMainHandler() }
+    private var paragraphModeActive = false
     private var bookChanged = false
     private var pageChanged = false
     private val aloudControls by lazy {
@@ -326,15 +323,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     /** 最近一次朗读进度的章内字符位置; 供"回到朗读位置"在同章内即时跳转 */
     private var lastReadAloudChapterStart = -1
     private var lastReadAloudChapterIndex = -1
-    private val handler by lazy { buildMainHandler() }
     private val screenOffRunnable by lazy { Runnable { keepScreenOn(false) } }
-    private val executor = ReadBook.executor
-    private val upSeekBarThrottle = throttle(200) {
-        runOnUiThread {
-            upSeekBarProgress()
-            binding.readMenu.upSeekBar()
-        }
-    }
     private var reviewSummaryAppliedKey: String? = null
     private var reviewSummaryLoadingKey: String? = null
     private var lastReviewDialogRequestAt = 0L
@@ -347,15 +336,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
     private val reviewSummaryPrefetchingKeys = HashSet<String>()
 
-    //恢复跳转前进度对话框的交互结果
-    private var confirmRestoreProcess: Boolean? = null
     private val networkChangedListener by lazy {
         NetworkChangedListener(this)
     }
     private val startup by lazy { ReaderStartup(lifecycleScope) }
-    private var justInitData: Boolean = false
     private var syncDialog: AlertDialog? = null
-    private var paragraphModeActive = false
     private var pausedParagraphViewport: ParagraphReadView.Viewport? = null
     private data class SpokenLocation(val bookUrl: String, val chapterUrl: String, val itemId: String)
     private var pausedSpokenLocation: SpokenLocation? = null
@@ -364,6 +349,52 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var paragraphBookOnPause: String? = null
     private var paragraphRenderedPosition: Int? = null
     private var lastParagraphAloudState: Int? = null
+
+    private val inputController = ReaderInputController(
+        policy = object : ReaderInputController.Policy {
+            override val menuVisible get() = menuLayoutIsVisible
+            override val paragraphMode get() = paragraphModeActive
+            override val verticalLayout get() = ReadBookConfig.verticalLayout
+            override val scrollMode get() = isScroll
+            override val volumeKeyPage get() = AppConfig.volumeKeyPage
+            override val volumeKeyPageOnPlay get() = AppConfig.volumeKeyPageOnPlay
+            override val playing get() = BaseReadAloudService.isPlay()
+            override val keyPageOnLongPress get() = AppConfig.keyPageOnLongPress
+            override val mouseWheelPage get() = AppConfig.mouseWheelPage
+            override val mouseWheelScrollSpeed get() = AppConfig.mouseWheelScrollSpeed
+        },
+        turnPage = ::keyPage,
+        scrollParagraphScreen = { binding.paragraphReadView.scrollScreen(it) },
+        scrollParagraphPixels = { binding.paragraphReadView.scrollByPixels(it) },
+        scrollPagePixels = { (pageDelegate as? ScrollPageDelegate)?.curPage?.scroll(it) },
+        schedule = ::scheduleReaderTask,
+        cancel = { handler.removeCallbacks(it) },
+    )
+
+    private val progressCoordinator = ReaderProgressCoordinator(
+        savedProgress = { ReadBook.lastBookProgress },
+        saveProgress = ReadBook::saveCurrentBookProgress,
+        restoreProgress = ReadBook::restoreLastBookProgress,
+        discardProgress = { ReadBook.lastBookProgress = null },
+        confirmRestore = ::showRestoreConfirmation,
+        openChapter = { index, success -> viewModel.openChapter(index, success = success) },
+        sync = { action ->
+            when (action) {
+                SyncAction.CHECK_FOR_NEWER -> ReadBook.syncProgress(::sureNewProgress)
+                SyncAction.SYNC -> ReadBook.syncProgress()
+                SyncAction.UPLOAD -> ReadBook.uploadProgress()
+            }
+        },
+        schedule = ::scheduleReaderTask,
+        refreshSeekBar = {
+            upSeekBarProgress()
+            binding.readMenu.upSeekBar()
+        },
+    )
+
+    private fun scheduleReaderTask(task: Runnable, delayMillis: Long) {
+        check(handler.postDelayed(task, delayMillis)) { "Reader main handler rejected a task" }
+    }
 
     private fun currentSpokenLocation(): SpokenLocation? =
         BaseReadAloudService.currentParagraphProgress()?.let { progress ->
@@ -601,14 +632,10 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
             if (isShowingSearchResult) {
                 exitSearchMenu()
-                restoreLastBookProcess()
+                progressCoordinator.restoreIfNeeded()
                 return@addCallback
             }
-            //拦截返回供恢复阅读进度
-            if (ReadBook.lastBookProgress != null && confirmRestoreProcess != false) {
-                restoreLastBookProcess()
-                return@addCallback
-            }
+            if (progressCoordinator.restoreIfNeeded()) return@addCallback
             if (BaseReadAloudService.isPlay()) {
                 ReadAloud.pause(this@ReadBookActivity)
                 toastOnUi(R.string.read_aloud_pause)
@@ -632,8 +659,10 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun startReader() {
+        inputController.reset()
+        progressCoordinator.onReaderStart()
+        searchJumpJob?.cancel()
         val intent = intent
-        justInitData = true
         startup.start {
             viewModel.isInitFinish = false
             suspendCancellableCoroutine<Unit> { ready ->
@@ -749,13 +778,15 @@ class ReadBookActivity : BaseReadBookActivity(),
         updateReadAloudFloatBar()
         screenOffTimerStart()
         // 网络监听，当从无网切换到网络环境时同步进度（注意注册的同时就会收到监听，因此界面激活时无需重复执行同步操作）
-        networkChangedListener.register()
+        progressCoordinator.onResume()
         networkChangedListener.onNetworkChanged = {
-            // 当网络是可用状态且无需初始化时同步进度（初始化中已有同步进度逻辑）
-            if (AppConfig.syncBookProgressPlus && NetworkUtils.isAvailable() && !justInitData && ReadBook.inBookshelf) {
-                ReadBook.syncProgress({ progress -> sureNewProgress(progress) })
-            }
+            progressCoordinator.onNetworkChanged(
+                syncPlus = AppConfig.syncBookProgressPlus,
+                available = NetworkUtils::isAvailable,
+                inBookshelf = ReadBook.inBookshelf,
+            )
         }
+        networkChangedListener.register()
     }
 
     override fun onPostResume() {
@@ -781,25 +812,23 @@ class ReadBookActivity : BaseReadBookActivity(),
         ReadBook.paragraphReaderVisibleSession = 0L
         paragraphReaderSession = 0L
         super.onPause()
+        inputController.reset()
         binding.readView.cancelTouchGestures()
         autoPageStop()
-        backupJob?.cancel()
         binding.readView.updateScrollReadPosition()
         ReadBook.saveRead()
         ReadBook.cancelPreDownloadTask()
         unregisterReceiver(timeBatteryReceiver)
         upSystemUiVisibility()
-        if (!BuildConfig.DEBUG && ReadBook.inBookshelf) {
-            if (AppConfig.syncBookProgressPlus) {
-                ReadBook.syncProgress()
-            } else {
-                ReadBook.uploadProgress()
-            }
-        }
+        progressCoordinator.onPause(
+            debug = BuildConfig.DEBUG,
+            syncPlus = AppConfig.syncBookProgressPlus,
+            inBookshelf = ReadBook.inBookshelf,
+        )
         if (!BuildConfig.DEBUG) {
             Backup.autoBack(this)
         }
-        justInitData = false
+        networkChangedListener.onNetworkChanged = null
         networkChangedListener.unRegister()
     }
 
@@ -1265,110 +1294,49 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 按键拦截,显示菜单
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val keyCode = event.keyCode
-        val action = event.action
-        val isDown = action == 0
-
-        if (keyCode == KeyEvent.KEYCODE_MENU) {
-            if (isDown && !binding.readMenu.canShowMenu) {
-                binding.readMenu.runMenuIn()
-                return true
-            }
-            if (!isDown && !binding.readMenu.canShowMenu) {
-                binding.readMenu.canShowMenu = true
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
+        if (event.keyCode != KeyEvent.KEYCODE_MENU) return super.dispatchKeyEvent(event)
+        return inputController.onMenuKey(
+            down = event.action == KeyEvent.ACTION_DOWN,
+            canShowMenu = binding.readMenu.canShowMenu,
+            show = { binding.readMenu.runMenuIn() },
+            enable = { binding.readMenu.canShowMenu = true },
+        ) || super.dispatchKeyEvent(event)
     }
 
     /**
      * 鼠标滚轮和手表旋钮事件
      */
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_SCROLL) {
-            val axisValue = when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER) ->
-                    event.getAxisValue(MotionEvent.AXIS_SCROLL)
-
-                event.source and InputDevice.SOURCE_CLASS_POINTER != 0 ->
-                    event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-
-                else -> return super.onGenericMotionEvent(event)
-            }
-            if (!axisValue.isFinite() || axisValue == 0f) {
-                return super.onGenericMotionEvent(event)
-            }
-            LogUtils.d("onGenericMotionEvent", "axisValue = $axisValue")
-            val direction = if (axisValue < 0f) PageDirection.NEXT else PageDirection.PREV
-            mouseWheelPage(direction, axisValue)
-            return true
+        if (event.action != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(event)
+        val axis = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER) -> MotionEvent.AXIS_SCROLL
+            event.source and InputDevice.SOURCE_CLASS_POINTER != 0 -> MotionEvent.AXIS_VSCROLL
+            else -> return super.onGenericMotionEvent(event)
         }
-        return super.onGenericMotionEvent(event)
+        return inputController.onWheel(event.getAxisValue(axis)) || super.onGenericMotionEvent(event)
     }
 
-    /**
-     * 按键事件
-     */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (menuLayoutIsVisible) {
-            return super.onKeyDown(keyCode, event)
-        }
-        val longPress = event.repeatCount > 0
-        when {
-            isPrevKey(keyCode) -> {
-                handleKeyPage(PageDirection.PREV, longPress)
-                return true
-            }
-
-            isNextKey(keyCode) -> {
-                handleKeyPage(PageDirection.NEXT, longPress)
-                return true
-            }
-        }
-        when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP -> if (volumeKeyPage(PageDirection.PREV, longPress)) {
-                return true
-            }
-
-            KeyEvent.KEYCODE_VOLUME_DOWN -> if (volumeKeyPage(PageDirection.NEXT, longPress)) {
-                return true
-            }
-
-            KeyEvent.KEYCODE_PAGE_UP -> {
-                handleKeyPage(PageDirection.PREV, longPress)
-                return true
-            }
-
-            KeyEvent.KEYCODE_PAGE_DOWN -> {
-                handleKeyPage(PageDirection.NEXT, longPress)
-                return true
-            }
-
-            KeyEvent.KEYCODE_SPACE -> {
-                handleKeyPage(PageDirection.NEXT, longPress)
-                return true
-            }
-        }
-
-        return super.onKeyDown(keyCode, event)
+    private fun readerKey(code: Int) = when (code) {
+        KeyEvent.KEYCODE_VOLUME_UP -> Key.VOLUME_UP
+        KeyEvent.KEYCODE_VOLUME_DOWN -> Key.VOLUME_DOWN
+        KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_UP -> Key.UP
+        KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_DOWN -> Key.DOWN
+        KeyEvent.KEYCODE_DPAD_LEFT -> Key.LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> Key.RIGHT
+        KeyEvent.KEYCODE_SPACE -> Key.SPACE
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> Key.ENTER
+        else -> Key.OTHER
     }
 
-    /**
-     * 松开按键事件
-     */
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                if (volumeKeyPage(PageDirection.NONE, false)) {
-                    return true
-                }
-            }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        inputController.onKeyDown(
+            readerKey(keyCode), event.repeatCount, event.eventTime,
+            customPrevious = isPrevKey(keyCode), customNext = isNextKey(keyCode),
+        ) || super.onKeyDown(keyCode, event)
 
-        }
-        return super.onKeyUp(keyCode, event)
-    }
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        inputController.onKeyUp(readerKey(keyCode)) || super.onKeyUp(keyCode, event)
 
     // 按下点到光标图标中心的偏移
     private var cursorTouchOffsetX = 0f
@@ -1725,78 +1693,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         tts?.speak(text)
     }
 
-    /**
-     * 鼠标滚轮翻页
-     */
-    private fun mouseWheelPage(direction: PageDirection, distance: Float) {
-        if (menuLayoutIsVisible || !AppConfig.mouseWheelPage) {
-            return
-        }
-        if (paragraphModeActive) {
-            binding.paragraphReadView.scrollByPixels(
-                -(distance * (AppConfig.mouseWheelScrollSpeed / 2f)).toInt()
-            )
-        } else if (binding.readView.isScroll) {
-            // 滚动视图时滚动,否则翻页
-            val scrollDistance = (distance * (AppConfig.mouseWheelScrollSpeed / 2f)).toInt()
-            (binding.readView.pageDelegate as? ScrollPageDelegate)?.curPage?.scroll(scrollDistance)
-        } else {
-            keyPageDebounce(direction, mouseWheel = true, longPress = false)
-        }
-    }
-
-    /**
-     * 音量键翻页
-     */
-    private fun volumeKeyPage(direction: PageDirection, longPress: Boolean): Boolean {
-        if (!AppConfig.volumeKeyPage) {
-            return false
-        }
-        if (!AppConfig.volumeKeyPageOnPlay && BaseReadAloudService.isPlay()) {
-            return false
-        }
-        handleKeyPage(direction, longPress)
-        return true
-    }
-
-    private fun handleKeyPage(direction: PageDirection, longPress: Boolean) {
-        if (AppConfig.keyPageOnLongPress || direction == PageDirection.NONE) {
-            keyPage(direction)
-        } else {
-            keyPageDebounce(direction, longPress = longPress)
-        }
-    }
-
-    private fun keyPageDebounce(
-        direction: PageDirection,
-        mouseWheel: Boolean = false,
-        longPress: Boolean
-    ) {
-        if (longPress) {
-            return
-        }
-        nextPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
-            leading = !mouseWheel
-            trailing = mouseWheel
-        }
-        prevPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
-            leading = !mouseWheel
-            trailing = mouseWheel
-        }
-        when (direction) {
-            PageDirection.NEXT -> nextPageDebounce.invoke()
-            PageDirection.PREV -> prevPageDebounce.invoke()
-            else -> {}
-        }
-    }
-
     private fun keyPage(direction: PageDirection) {
-        if (paragraphModeActive) {
-            if (direction != PageDirection.NONE) binding.paragraphReadView.scrollScreen(direction == PageDirection.NEXT)
-            return
-        }
         binding.readView.cancelTouchGestures()
         binding.readView.cancelSelect()
         binding.readView.pageDelegate?.isCancel = false
@@ -1920,9 +1817,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             upBookmarkIndicator()
             upSeekBarProgress()
             restoreAloudFollowOnVisiblePage()
-        }
-        executor.execute {
-            startBackupJob()
+            progressCoordinator.onPageChanged(::startBackupJob)
         }
     }
 
@@ -1968,10 +1863,11 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 更新进度条位置
      */
     private fun upSeekBarProgress() {
-        val progress = when (AppConfig.progressBarBehavior) {
-            "page" -> ReadBook.durPageIndex
-            else /* chapter */ -> ReadBook.durChapterIndex
-        }
+        val progress = progressCoordinator.seekPosition(
+            behavior = AppConfig.progressBarBehavior,
+            page = ReadBook::durPageIndex,
+            chapter = ReadBook.durChapterIndex,
+        )
         binding.readMenu.setSeekPage(progress)
     }
 
@@ -2288,7 +2184,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     // 退出全文搜索
     override fun exitSearchMenu() {
-        searchJumpGeneration++
+        progressCoordinator.cancelSearch()
         searchJumpJob?.cancel()
         if (isShowingSearchResult) {
             isShowingSearchResult = false
@@ -2300,25 +2196,12 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     /* 恢复到 全文搜索/进度条跳转前的位置 */
-    private fun restoreLastBookProcess() {
-        if (confirmRestoreProcess == true) {
-            ReadBook.restoreLastBookProgress()
-        } else if (confirmRestoreProcess == null) {
-            alert(R.string.draw) {
-                setMessage(R.string.restore_last_book_process)
-                yesButton {
-                    confirmRestoreProcess = true
-                    ReadBook.restoreLastBookProgress() //恢复启动全文搜索前的进度
-                }
-                noButton {
-                    ReadBook.lastBookProgress = null
-                    confirmRestoreProcess = false
-                }
-                onCancelled {
-                    ReadBook.lastBookProgress = null
-                    confirmRestoreProcess = false
-                }
-            }
+    private fun showRestoreConfirmation(answer: (Boolean) -> Unit) {
+        alert(R.string.draw) {
+            setMessage(R.string.restore_last_book_process)
+            yesButton { answer(true) }
+            noButton { answer(false) }
+            onCancelled { answer(false) }
         }
     }
 
@@ -3022,8 +2905,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     /* 进度条跳转到指定章节 */
     override fun skipToChapter(index: Int) {
-        ReadBook.saveCurrentBookProgress() //退出章节跳转恢复此时进度
-        viewModel.openChapter(index)
+        progressCoordinator.skipToChapter(index)
     }
 
     /* 全文搜索跳转 */
@@ -3033,6 +2915,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onMenuShow() {
+        inputController.reset()
         binding.readView.autoPager.pause()
         updateReadAloudFloatBar(menuShowing = true)
     }
@@ -3056,26 +2939,22 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onLayoutPageCompleted(index: Int, page: TextPage) {
-        upSeekBarThrottle.invoke()
+        progressCoordinator.onLayoutPageCompleted()
         binding.readView.onLayoutPageCompleted(index, page)
     }
 
     /* 全文搜索跳转 */
     private fun skipToSearch(searchResult: SearchResult) {
-        val generation = ++searchJumpGeneration
         searchJumpJob?.cancel()
-        if (searchResult.chapterIndex != ReadBook.durChapterIndex) {
-            viewModel.openChapter(searchResult.chapterIndex) {
-                if (generation == searchJumpGeneration) jumpToPosition(searchResult, generation)
-            }
-        } else {
+        progressCoordinator.jumpToSearch(ReadBook.durChapterIndex, searchResult.chapterIndex) { generation ->
             jumpToPosition(searchResult, generation)
         }
     }
 
     private fun jumpToPosition(searchResult: SearchResult, generation: Long) {
         val curTextChapter = ReadBook.curTextChapter ?: return
-        searchJumpJob?.cancel()
+        fun isCurrent() = progressCoordinator.isCurrentSearch(generation) &&
+            ReadBook.curTextChapter === curTextChapter
         searchJumpJob = lifecycleScope.launch {
             binding.searchMenu.updateSearchInfo()
             val searchResultPositions = try {
@@ -3086,10 +2965,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                 toastOnUi(R.string.content_search_result_unavailable)
                 return@launch
             }
-            if (generation != searchJumpGeneration || ReadBook.curTextChapter !== curTextChapter) return@launch
+            if (!isCurrent()) return@launch
             val (pageIndex, lineIndex, charIndex, addLine, charIndex2) = searchResultPositions
             ReadBook.skipToPage(pageIndex) {
-                if (generation != searchJumpGeneration || ReadBook.curTextChapter !== curTextChapter) return@skipToPage
+                if (!isCurrent()) return@skipToPage
                 if (searchResultPositions[5] <= 0) {
                     binding.readView.cancelSelect(true)
                     return@skipToPage
@@ -3285,10 +3164,9 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    private fun startBackupJob() {
-        backupJob?.cancel()
-        backupJob = lifecycleScope.launch(IO) {
-            delay(300000)
+    private fun startBackupJob(delayMillis: Long): BackupJob {
+        val job = lifecycleScope.launch(IO) {
+            delay(delayMillis)
             ReadBook.book?.let {
                 AppWebDav.uploadBookProgress(it)
                 ensureActive()
@@ -3296,6 +3174,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 Backup.autoBack(this@ReadBookActivity)
             }
         }
+        return BackupJob { job.cancel() }
     }
 
     override fun sureNewProgress(progress: BookProgress) {
@@ -3343,6 +3222,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onDestroy() {
         startup.cancel()
+        inputController.reset()
+        progressCoordinator.dispose()
         if (ReadBook.paragraphReaderVisibleSession == paragraphReaderSession) {
             ReadBook.paragraphReaderVisibleSession = 0L
         }
