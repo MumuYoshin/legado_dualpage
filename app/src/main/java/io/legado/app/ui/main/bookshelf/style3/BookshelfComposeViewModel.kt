@@ -3,65 +3,34 @@ package io.legado.app.ui.main.bookshelf.style3
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.legado.app.constant.BookType
+import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
-import io.legado.app.data.entities.BookGroup
-import io.legado.app.help.book.isLocal
-import io.legado.app.help.book.isType
-import io.legado.app.data.entities.saveReadRecordSnapshot
-import io.legado.app.model.SourceCallBack
-import io.legado.app.model.localBook.LocalBook
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import kotlinx.collections.immutable.persistentSetOf
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
 private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 private const val PREF_THUMB_FIRST_WIDE_DOCK_ALIGNMENT = "thumbFirstWideDockAlignment"
 private const val PREF_THUMB_FIRST_WIDE_GRID_COLUMNS = "thumbFirstWideGridColumns"
 
-/**
- * Thin UDF ViewModel for the Thumb-First Compose Bookshelf.
- *
- * Strictly obeys the Read-Only Backend Boundary:
- * - Reads existing Room flows (`BookDao`, `BookGroupDao`) without modifying DB schema.
- * - Uses `SharingStarted.WhileSubscribed(5_000)` to enforce Zero Background Tax.
- * - Batch actions delegate directly to Legado's existing BookDao / LocalBook / SourceCallBack APIs.
- */
-@OptIn(ExperimentalCoroutinesApi::class)
 class BookshelfComposeViewModel(application: Application) : AndroidViewModel(application) {
-
-    private data class UiControlState(
-        val selectedGroupId: Long = BookGroup.IdAll,
-        val activeQuickFilter: QuickFilter = QuickFilter.ALL,
-        val searchQuery: String = "",
-        val recentSearchHistory: List<String> = emptyList(),
-        val activeOverlay: BookshelfOverlay = BookshelfOverlay.None,
-        val isSelectionMode: Boolean = false,
-        val selectedBookUrls: Set<String> = emptySet(),
-        val refreshPendingCount: Int = 0,
-        val isLeftHanded: Boolean = false,
-        val amoledPureBlack: Boolean = false,
-        val wideDockAlignment: WideDockAlignment = WideDockAlignment.RIGHT,
-        val wideGridColumns: Int = DEFAULT_WIDE_GRID_COLUMNS,
-    )
-
+    private val query = MutableStateFlow(ShelfQuery())
     private val controlState = MutableStateFlow(
         UiControlState(
             isLeftHanded = application.getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
@@ -78,118 +47,60 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
             ).coerceIn(MIN_WIDE_GRID_COLUMNS, MAX_WIDE_GRID_COLUMNS),
         ),
     )
-    private val selectedGroupIdFlow = MutableStateFlow(BookGroup.IdAll)
 
-    private val booksByGroupFlow = selectedGroupIdFlow.flatMapLatest { groupId ->
-        appDb.bookDao.flowByGroup(groupId)
-    }.flowOn(Dispatchers.IO)
-
-    private val allGroupsFlow = appDb.bookGroupDao.flowAll().flowOn(Dispatchers.IO)
-
-    @Volatile
-    private var latestBooksSnapshot: List<Book> = emptyList()
-
-    val uiState: StateFlow<BookshelfUiState> = combine(
-        booksByGroupFlow,
-        allGroupsFlow,
-        controlState,
-    ) { books, groups, control ->
-        latestBooksSnapshot = books
-
-        val afterQuickFilter = when (control.activeQuickFilter) {
-            QuickFilter.ALL -> books
-            QuickFilter.UNREAD -> books.filter { it.getUnreadChapterNum() > 0 }
-            QuickFilter.LOCAL -> books.filter { it.isLocal }
-            QuickFilter.UPDATE_ERROR -> books.filter { it.isType(BookType.updateError) }
+    internal val shelfState = shelfProjections(
+        queries = query,
+        groups = appDb.bookGroupDao.flowAll(),
+        booksForGroup = appDb.bookDao::flowByGroup,
+    ).flowOn(Dispatchers.Default)
+        .filter { it.query == query.value }
+        .onEach { projection ->
+            // Prune at the source too: removed books must not become selected on reappearance.
+            controlState.update(projection::pruneSelection)
         }
-
-        val filteredBooks = if (control.searchQuery.isBlank()) {
-            afterQuickFilter
-        } else {
-            val query = control.searchQuery.trim()
-            afterQuickFilter.filter { book ->
-                book.name.contains(query, ignoreCase = true) ||
-                    book.author.contains(query, ignoreCase = true)
-            }
-        }
-
-        val (active, dormant) = partitionBooksIntoTiers(
-            books = filteredBooks,
-            nowMillis = System.currentTimeMillis(),
+        .withControls(controlState)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L, replayExpirationMillis = 0),
+            initialValue = ShelfState(null, BookshelfUiState()),
         )
 
-        val continueBook = selectContinueReadingBook(active, dormant)
-        val visibleGroups = groups
-            .filter { it.show || it.groupId == BookGroup.IdAll }
-            .map { group ->
-                BookGroupChipUi(
-                    groupId = group.groupId,
-                    name = group.groupName,
-                    isSelected = group.groupId == control.selectedGroupId,
-                )
-            }
-        val selectedGroupName = visibleGroups
-            .firstOrNull { it.groupId == control.selectedGroupId }
-            ?.name
-            .orEmpty()
+    // A new request takes effect synchronously, before the next Room or Compose emission.
+    private fun currentProjection(): ShelfProjection? =
+        shelfState.value.projection?.takeIf { it.isCurrent(query.value) }
 
-        BookshelfUiState(
-            activeBooks = active.toImmutableList(),
-            dormantBooks = dormant.toImmutableList(),
-            continueReadingBook = continueBook,
-            groups = visibleGroups.toImmutableList(),
-            selectedGroupId = control.selectedGroupId,
-            selectedGroupName = selectedGroupName,
-            activeQuickFilter = control.activeQuickFilter,
-            searchQuery = control.searchQuery,
-            recentSearchHistory = control.recentSearchHistory.toImmutableList(),
-            activeOverlay = control.activeOverlay,
-            isSelectionMode = control.isSelectionMode,
-            selectedBookUrls = control.selectedBookUrls.toImmutableSet(),
-            isRefreshing = control.refreshPendingCount > 0,
-            refreshPendingCount = control.refreshPendingCount,
-            isLeftHanded = control.isLeftHanded,
-            amoledPureBlack = control.amoledPureBlack,
-            wideDockAlignment = control.wideDockAlignment,
-            wideGridColumns = control.wideGridColumns,
-            isLoading = false,
-        )
-    }.flowOn(Dispatchers.Default).stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = BookshelfUiState(isLoading = true),
-    )
-
-    fun currentBooksSnapshot(): List<Book> = latestBooksSnapshot
+    fun currentBooksSnapshot(): List<Book> = currentProjection()?.books.orEmpty()
 
     fun findBookByUrl(bookUrl: String): Book? =
-        latestBooksSnapshot.firstOrNull { it.bookUrl == bookUrl }
+        currentBooksSnapshot().firstOrNull { it.bookUrl == bookUrl }
 
     fun selectedBooksSnapshot(): List<Book> {
-        val selected = controlState.value.selectedBookUrls
+        val projection = currentProjection() ?: return emptyList()
+        val selected = projection.selectedUrls(controlState.value)
         if (selected.isEmpty()) return emptyList()
-        return latestBooksSnapshot.filter { it.bookUrl in selected }
+        return projection.books.filter { it.bookUrl in selected }
+    }
+
+    private fun changeQuery(next: ShelfQuery) {
+        if (next == query.value) return
+        // A selection belongs to exactly one group/filter/search, never to the hidden shelf.
+        controlState.update { it.withSelection(persistentSetOf()) }
+        query.value = next
     }
 
     fun selectGroup(groupId: Long) {
-        selectedGroupIdFlow.value = groupId
-        controlState.update {
-            it.copy(
-                selectedGroupId = groupId,
-                activeOverlay = BookshelfOverlay.None,
-            )
-        }
+        changeQuery(query.value.copy(groupId = groupId))
+        dismissOverlay()
     }
 
     fun selectQuickFilter(filter: QuickFilter) {
-        controlState.update { state ->
-            val next = if (state.activeQuickFilter == filter) QuickFilter.ALL else filter
-            state.copy(activeQuickFilter = next)
-        }
+        val current = query.value
+        val next = if (current.quickFilter == filter) QuickFilter.ALL else filter
+        changeQuery(current.copy(quickFilter = next))
     }
 
     fun updateSearchQuery(query: String) {
-        controlState.update { it.copy(searchQuery = query) }
+        changeQuery(this.query.value.copy(search = query))
     }
 
     fun recordSearchHistory(query: String) {
@@ -238,53 +149,30 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun toggleBookSelection(bookUrl: String) {
-        controlState.update { state ->
-            val updated = state.selectedBookUrls.toMutableSet()
-            if (!updated.add(bookUrl)) {
-                updated.remove(bookUrl)
-            }
-            val stillSelecting = updated.isNotEmpty()
-            state.copy(
-                isSelectionMode = stillSelecting,
-                selectedBookUrls = updated,
-                activeOverlay = if (stillSelecting) state.activeOverlay else BookshelfOverlay.None,
-            )
+        val projection = currentProjection() ?: return
+        if (bookUrl !in projection.visibleUrls) return
+        controlState.update { control ->
+            val updated = projection.selectedUrls(control).toMutableSet()
+            if (!updated.add(bookUrl)) updated.remove(bookUrl)
+            control.withSelection(updated.toImmutableSet())
         }
     }
 
     fun selectAllVisible() {
-        val current = uiState.value
-        val allUrls = buildSet {
-            current.activeBooks.forEach { add(it.bookUrl) }
-            current.dormantBooks.forEach { add(it.bookUrl) }
-        }
-        controlState.update {
-            it.copy(
-                isSelectionMode = allUrls.isNotEmpty(),
-                selectedBookUrls = allUrls,
-            )
-        }
+        val visible = currentProjection()?.visibleUrls ?: return
+        controlState.update { it.withSelection(visible) }
     }
 
     fun invertVisibleSelection() {
-        val current = uiState.value
-        val visibleUrls = buildSet {
-            current.activeBooks.forEach { add(it.bookUrl) }
-            current.dormantBooks.forEach { add(it.bookUrl) }
-        }
-        controlState.update { state ->
-            val inverted = visibleUrls - state.selectedBookUrls
-            state.copy(
-                isSelectionMode = inverted.isNotEmpty(),
-                selectedBookUrls = inverted,
-                activeOverlay = if (inverted.isNotEmpty()) state.activeOverlay else BookshelfOverlay.None,
-            )
-        }
+        val visible = currentProjection()?.visibleUrls ?: return
+        controlState.update { it.withSelection((visible - it.selectedBookUrls).toImmutableSet()) }
     }
 
     fun enterSelectionMode(initialBookUrl: String? = null) {
+        val projection = currentProjection() ?: return
+        if (initialBookUrl != null && initialBookUrl !in projection.visibleUrls) return
         controlState.update { state ->
-            val updated = if (initialBookUrl != null) setOf(initialBookUrl) else emptySet()
+            val updated = if (initialBookUrl != null) persistentSetOf(initialBookUrl) else persistentSetOf()
             state.copy(
                 isSelectionMode = true,
                 selectedBookUrls = updated,
@@ -294,59 +182,67 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun exitSelectionMode() {
-        controlState.update {
-            it.copy(
-                isSelectionMode = false,
-                selectedBookUrls = persistentSetOf(),
-                activeOverlay = BookshelfOverlay.None,
-            )
-        }
+        controlState.update { it.withSelection(persistentSetOf()).copy(activeOverlay = BookshelfOverlay.None) }
     }
 
     fun moveSelectedBooksToGroup(groupMask: Long) {
-        val selected = selectedBooksSnapshot()
-        if (selected.isEmpty()) return
-        exitSelectionMode()
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = selected.map { it.copy(group = groupMask) }.toTypedArray()
-            appDb.bookDao.updatePreservingCustomCoverUrl(*updated)
-        }
+        updateSelected("分組") { urls -> appDb.bookDao.setShelfGroup(urls, groupMask) }
     }
 
     fun markSelectedBooksRead() {
-        val selected = selectedBooksSnapshot()
-        if (selected.isEmpty()) return
-        exitSelectionMode()
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = selected.map { book ->
-                val lastIndex = (book.totalChapterNum - 1).coerceAtLeast(book.durChapterIndex)
-                book.copy(
-                    durChapterIndex = lastIndex,
-                    durChapterTitle = book.latestChapterTitle?.takeIf { it.isNotBlank() }
-                        ?: book.durChapterTitle,
-                    lastCheckCount = 0,
-                )
-            }.toTypedArray()
-            appDb.bookDao.updatePreservingCustomCoverUrl(*updated)
+        updateSelected("標記已讀") { urls -> appDb.bookDao.markShelfRead(urls) }
+    }
+
+    private fun selectionChanged() {
+        controlState.update { it.copy(batchError = "書架或選取內容已變更，請重新確認。") }
+    }
+
+    private fun updateSelected(action: String, write: (List<String>) -> Unit) {
+        if (controlState.value.batchRunning) return
+        val urls = currentProjection()?.selectedUrls(controlState.value)
+        if (urls.isNullOrEmpty()) return selectionChanged()
+        runBatch(action) {
+            write(urls.toList())
+            null
         }
     }
 
-    fun deleteSelectedBooks(deleteOriginal: Boolean) {
-        val selected = selectedBooksSnapshot()
-        if (selected.isEmpty()) return
-        exitSelectionMode()
-        viewModelScope.launch(Dispatchers.IO) {
-            selected.forEach { it.saveReadRecordSnapshot() }
-            appDb.bookDao.delete(*selected.toTypedArray())
-            selected.forEach { book ->
-                if (book.isLocal) {
-                    LocalBook.deleteBook(book, deleteOriginal)
-                } else {
-                    val source = appDb.bookSourceDao.getBookSource(book.origin)
-                    SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, source, book)
-                }
+    fun deleteSelectedBooks(selection: DeleteSelection, deleteOriginal: Boolean) {
+        if (controlState.value.batchRunning) return
+        if (!selection.isCurrent(currentProjection(), query.value, controlState.value)) {
+            return selectionChanged()
+        }
+        runBatch("移出書架") {
+            selection.execute(
+                deleteOriginal = deleteOriginal,
+                remove = ::removeShelfBook,
+                cleanup = ::finishShelfRemoval,
+                report = { target, error -> AppLog.put("移出書架失敗：${target.name}", error) },
+            ).errorMessage
+        }
+    }
+
+    private fun runBatch(action: String, execute: suspend () -> String?) {
+        controlState.update { it.copy(batchRunning = true, batchError = null) }
+        viewModelScope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { execute() }
+            } catch (cancelled: CancellationException) {
+                controlState.update { it.copy(batchRunning = false, batchError = "$action 已中止，請確認書架狀態。") }
+                throw cancelled
+            } catch (failure: Exception) {
+                AppLog.put("$action 失敗", failure)
+                "$action 失敗，請重新確認書架狀態。"
+            }
+            controlState.update { state ->
+                val next = if (error == null) state.withSelection(persistentSetOf()) else state
+                next.copy(batchRunning = false, batchError = error)
             }
         }
+    }
+
+    fun dismissBatchError() {
+        controlState.update { it.copy(batchError = null) }
     }
 
     fun updateRefreshPendingCount(pendingCount: Int) {
@@ -354,20 +250,29 @@ class BookshelfComposeViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun consumeBack(): Boolean {
-        val current = uiState.value
-        val (nextState, consumed) = computeNextStateOnBack(current)
+        val control = controlState.value
+        if (control.batchRunning) return true
+        if (control.batchError != null) {
+            dismissBatchError()
+            return true
+        }
+        val request = query.value
+        val current = BookshelfUiState(
+            selectedGroupId = request.groupId,
+            activeQuickFilter = request.quickFilter,
+            searchQuery = request.search,
+            activeOverlay = control.activeOverlay,
+            isSelectionMode = control.isSelectionMode,
+            selectedBookUrls = control.selectedBookUrls,
+        )
+        val (next, consumed) = computeNextStateOnBack(current)
         if (consumed) {
-            if (nextState.selectedGroupId != current.selectedGroupId) {
-                selectedGroupIdFlow.value = nextState.selectedGroupId
-            }
+            changeQuery(ShelfQuery(next.selectedGroupId, next.activeQuickFilter, next.searchQuery))
             controlState.update {
                 it.copy(
-                    selectedGroupId = nextState.selectedGroupId,
-                    activeQuickFilter = nextState.activeQuickFilter,
-                    searchQuery = nextState.searchQuery,
-                    activeOverlay = nextState.activeOverlay,
-                    isSelectionMode = nextState.isSelectionMode,
-                    selectedBookUrls = nextState.selectedBookUrls,
+                    activeOverlay = next.activeOverlay,
+                    isSelectionMode = next.isSelectionMode,
+                    selectedBookUrls = next.selectedBookUrls,
                 )
             }
         }

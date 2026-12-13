@@ -108,6 +108,7 @@ data class BookShelfCardUi(
     val durChapterTime: Long,
     val lastCheckTime: Long,
     val groupMask: Long,
+    val hasReadProgress: Boolean,
 ) {
     val subtitleLine: String
         get() {
@@ -153,6 +154,8 @@ data class BookshelfUiState(
     val wideDockAlignment: WideDockAlignment = WideDockAlignment.RIGHT,
     val wideGridColumns: Int = DEFAULT_WIDE_GRID_COLUMNS,
     val isLoading: Boolean = true,
+    val batchError: String? = null,
+    val batchRunning: Boolean = false,
 ) {
     val totalVisibleCount: Int
         get() = activeBooks.size + dormantBooks.size
@@ -203,6 +206,7 @@ fun partitionBooksIntoTiers(
             durChapterTime = book.durChapterTime,
             lastCheckTime = book.lastCheckTime,
             groupMask = book.group,
+            hasReadProgress = book.durChapterIndex > 0 || book.durChapterPos > 0,
         )
         if (isActive) {
             active.add(card)
@@ -224,7 +228,7 @@ fun partitionBooksIntoTiers(
 }
 
 /**
- * Selects the single most recently read book for the floating Mini-Player Hero Card.
+ * Match BookDao.lastReadBookOnShelf: even a new, unopened book has a durChapterTime.
  */
 fun selectContinueReadingBook(
     activeBooks: List<BookShelfCardUi>,
@@ -232,8 +236,8 @@ fun selectContinueReadingBook(
 ): BookShelfCardUi? {
     val all = sequenceOf(activeBooks, dormantBooks).flatten()
     return all
-        .filter { it.durChapterTime > 0L }
-        .maxByOrNull { it.durChapterTime }
+        .filter { it.hasReadProgress || it.durChapterTime > 0L }
+        .maxWithOrNull(compareBy<BookShelfCardUi> { it.hasReadProgress }.thenBy { it.durChapterTime })
         ?: activeBooks.firstOrNull()
         ?: dormantBooks.firstOrNull()
 }

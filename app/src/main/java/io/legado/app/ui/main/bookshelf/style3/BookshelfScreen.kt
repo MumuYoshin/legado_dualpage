@@ -119,14 +119,17 @@ fun BookshelfScreen(
     onBatchMoveGroup: () -> Unit,
     onApplyBatchGroupMask: (Long) -> Unit,
     onBatchMarkRead: () -> Unit,
-    onConfirmBatchDelete: (Boolean) -> Unit,
+    onConfirmBatchDelete: (DeleteSelection, Boolean) -> Unit,
+    onDismissBatchError: () -> Unit,
     onExitSelectionMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val gridState = rememberLazyGridState()
     val haptic = LocalHapticFeedback.current
     var isBottomChromeVisible by remember { mutableStateOf(true) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingDelete by remember(uiState.selectedGroupId, uiState.activeQuickFilter, uiState.searchQuery) {
+        mutableStateOf<DeleteSelection?>(null)
+    }
     var deleteOriginalFile by remember { mutableStateOf(false) }
 
     LaunchedEffect(scrollToTopTrigger) {
@@ -372,7 +375,7 @@ fun BookshelfScreen(
                 onBatchMarkRead = onBatchMarkRead,
                 onBatchDelete = {
                     deleteOriginalFile = false
-                    showDeleteConfirm = true
+                    pendingDelete = uiState.freezeDeleteSelection()
                 },
                 onExitSelectionMode = onExitSelectionMode,
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -385,7 +388,7 @@ fun BookshelfScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     val heroBook = uiState.continueReadingBook
-                    var lastHeroBook by remember { mutableStateOf(heroBook) }
+                    var lastHeroBook by remember(uiState.selectedGroupId) { mutableStateOf(heroBook) }
                     if (heroBook != null) {
                         lastHeroBook = heroBook
                     }
@@ -437,20 +440,14 @@ fun BookshelfScreen(
             }
         }
 
-        if (showDeleteConfirm) {
-            val selectedCount = uiState.selectedBookUrls.size
-            val hasLocalSelected = remember(uiState.activeBooks, uiState.dormantBooks, uiState.selectedBookUrls) {
-                (uiState.activeBooks + uiState.dormantBooks).any {
-                    it.isLocal && it.bookUrl in uiState.selectedBookUrls
-                }
-            }
+        pendingDelete?.let { selection ->
             AlertDialog(
-                onDismissRequest = { showDeleteConfirm = false },
+                onDismissRequest = { pendingDelete = null },
                 title = { Text("移出書架") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("確定要將已選取的 $selectedCount 本書移出書架嗎？")
-                        if (hasLocalSelected) {
+                        Text("確定要將已選取的 ${selection.targets.size} 本書移出書架嗎？")
+                        if (selection.hasLocal) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(
                                     checked = deleteOriginalFile,
@@ -467,17 +464,35 @@ fun BookshelfScreen(
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            showDeleteConfirm = false
-                            onConfirmBatchDelete(deleteOriginalFile)
+                            pendingDelete = null
+                            onConfirmBatchDelete(selection, deleteOriginalFile)
                         },
                     ) {
                         Text("確認移除", color = MaterialTheme.colorScheme.error)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDeleteConfirm = false }) {
+                    TextButton(onClick = { pendingDelete = null }) {
                         Text("取消")
                     }
+                },
+            )
+        }
+
+        if (uiState.batchRunning) {
+            AlertDialog(
+                onDismissRequest = {},
+                text = { Text("正在處理所選書籍…") },
+                confirmButton = {},
+            )
+        }
+        uiState.batchError?.let { message ->
+            AlertDialog(
+                onDismissRequest = onDismissBatchError,
+                title = { Text("批次操作未完成") },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = onDismissBatchError) { Text("知道了") }
                 },
             )
         }

@@ -26,8 +26,8 @@ import io.legado.app.utils.startActivityForBook
 /**
  * Lightweight Compose host fragment for the Thumb-First Expressive Bookshelf (bookGroupStyle == 2).
  *
- * Strictly adheres to the Read-Only Backend Boundary by reusing MainViewModel,
- * BookshelfViewModel, BookDao, BookGroupDao, and existing reader/info/group/import activities.
+ * Shares the projected shelf and batch status with Compose; delegates navigation and
+ * refresh to the existing activities and MainViewModel.
  */
 class BookshelfFragment3() : BaseBookshelfFragment(0) {
 
@@ -41,7 +41,7 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
     private val scrollToTopTrigger = mutableIntStateOf(0)
 
     override val groupId: Long
-        get() = composeViewModel.uiState.value.selectedGroupId
+        get() = composeViewModel.shelfState.value.uiState.selectedGroupId
 
     override val books: List<Book>
         get() = composeViewModel.currentBooksSnapshot()
@@ -56,7 +56,8 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val uiState by composeViewModel.uiState.collectAsStateWithLifecycle()
+                val shelf by composeViewModel.shelfState.collectAsStateWithLifecycle()
+                val uiState = shelf.uiState
                 LegadoExpressiveTheme(amoledPureBlack = uiState.amoledPureBlack) {
                     BookshelfScreen(
                         uiState = uiState,
@@ -141,6 +142,7 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
                         onApplyBatchGroupMask = composeViewModel::moveSelectedBooksToGroup,
                         onBatchMarkRead = composeViewModel::markSelectedBooksRead,
                         onConfirmBatchDelete = composeViewModel::deleteSelectedBooks,
+                        onDismissBatchError = composeViewModel::dismissBatchError,
                         onExitSelectionMode = composeViewModel::exitSelectionMode,
                     )
                 }

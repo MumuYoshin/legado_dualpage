@@ -411,6 +411,40 @@ interface BookDao {
     @Query("update books set `group` = :newGroupId where `group` = :oldGroupId")
     fun upGroup(oldGroupId: Long, newGroupId: Long)
 
+    @Query(
+        """UPDATE books SET `group` = :groupMask
+            WHERE bookUrl IN (:bookUrls) AND type & ${BookType.notShelf} = 0"""
+    )
+    fun setShelfGroupRows(bookUrls: List<String>, groupMask: Long): Int
+
+    @Transaction
+    fun setShelfGroup(bookUrls: List<String>, groupMask: Long) {
+        require(groupMask >= 0 && bookUrls.isNotEmpty())
+        // Stay below SQLite's 999 bind limit, including the mask. Roll back on stale targets.
+        bookUrls.chunked(900).forEach { urls ->
+            check(setShelfGroupRows(urls, groupMask) == urls.size) { "Bookshelf selection changed" }
+        }
+    }
+
+    @Query(
+        """UPDATE books SET
+            durChapterIndex = max(durChapterIndex, totalChapterNum - 1),
+            durChapterTitle = CASE
+                WHEN totalChapterNum - 1 >= durChapterIndex AND trim(latestChapterTitle) != ''
+                THEN latestChapterTitle ELSE durChapterTitle END,
+            lastCheckCount = 0
+            WHERE bookUrl IN (:bookUrls) AND type & ${BookType.notShelf} = 0"""
+    )
+    fun markShelfReadRows(bookUrls: List<String>): Int
+
+    @Transaction
+    fun markShelfRead(bookUrls: List<String>) {
+        require(bookUrls.isNotEmpty())
+        bookUrls.chunked(900).forEach { urls ->
+            check(markShelfReadRows(urls) == urls.size) { "Bookshelf selection changed" }
+        }
+    }
+
     @Query("update books set `group` = `group` | :groupId where bookUrl in (:bookUrls)")
     fun addGroup(bookUrls: List<String>, groupId: Long)
 

@@ -828,35 +828,37 @@ private fun BatchActionOverlay(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BatchActionChip(
-                    icon = Icons.Rounded.FolderOpen,
-                    label = "分組",
-                    onClick = onBatchMoveGroup,
-                    modifier = Modifier.weight(1f),
-                )
-                BatchActionChip(
-                    icon = Icons.Rounded.DoneAll,
-                    label = "已讀",
-                    onClick = onBatchMarkRead,
-                    modifier = Modifier.weight(1f),
-                )
-                BatchActionChip(
-                    icon = Icons.Rounded.Refresh,
-                    label = "更新",
-                    onClick = onBatchRefresh,
-                    modifier = Modifier.weight(1f),
-                )
-                BatchActionChip(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "刪除",
-                    onClick = onBatchDelete,
-                    isDestructive = true,
-                    modifier = Modifier.weight(1f),
-                )
+            if (selectedCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BatchActionChip(
+                        icon = Icons.Rounded.FolderOpen,
+                        label = "分組",
+                        onClick = onBatchMoveGroup,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatchActionChip(
+                        icon = Icons.Rounded.DoneAll,
+                        label = "已讀",
+                        onClick = onBatchMarkRead,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatchActionChip(
+                        icon = Icons.Rounded.Refresh,
+                        label = "更新",
+                        onClick = onBatchRefresh,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatchActionChip(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "刪除",
+                        onClick = onBatchDelete,
+                        isDestructive = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
