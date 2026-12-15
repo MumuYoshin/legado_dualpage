@@ -1,13 +1,21 @@
 package io.legado.app.ui.font
 
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import androidx.appcompat.widget.Toolbar
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import io.legado.app.R
@@ -21,6 +29,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.primaryColor
+import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
@@ -28,6 +37,7 @@ import io.legado.app.utils.RealPathUtil
 import io.legado.app.utils.applyTint
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.externalFiles
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.list
@@ -37,8 +47,11 @@ import io.legado.app.utils.putPrefString
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+
+private const val PREF_FONT_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 /**
  * 字体选择对话框
@@ -48,6 +61,8 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
     FontAdapter.CallBack {
     private val fontRegex = Regex("(?i).*\\.[ot]tf")
     private val binding by viewBinding(DialogFontSelectBinding::bind)
+    private var useExpressiveUi: Boolean = false
+    private val expressiveFonts = MutableStateFlow<List<FontItem>>(emptyList())
     private val adapter by lazy {
         val curFontPath = callBack?.curFontPath ?: ""
         FontAdapter(requireContext(), curFontPath, this)
@@ -78,10 +93,61 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
 
     override fun onStart() {
         super.onStart()
-        setLayout(0.9f, 0.9f)
+        if (useExpressiveUi) {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog?.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setDimAmount(0f)
+            }
+        } else {
+            setLayout(0.9f, 0.9f)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        val isFromReader = activity is ReadBookActivity
+        useExpressiveUi = if (isFromReader) {
+            AppConfig.isComposeReaderOverlayEnabled
+        } else {
+            AppConfig.isThumbFirstBookshelf
+        }
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val items by expressiveFonts.collectAsStateWithLifecycle()
+                FontSelectExpressiveSheet(
+                    items = items,
+                    curFontPath = callBack?.curFontPath ?: "",
+                    useEyeCareTheme = isFromReader,
+                    isDarkTheme = AppConfig.isNightTheme,
+                    amoledPureBlack = requireContext().getPrefBoolean(PREF_FONT_AMOLED_BLACK, false),
+                    onSelectFont = { item -> onFontSelect(item.doc) },
+                    onSelectDefault = ::selectDefaultFontAction,
+                    onSelectFolder = ::openFolder,
+                    onImportFont = {
+                        importFont.launch {
+                            mode = HandleFileContract.FILE
+                            title = getString(R.string.import_str)
+                        }
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (useExpressiveUi) {
+            loadFonts()
+            return
+        }
         binding.toolBar.setBackgroundColor(primaryColor)
         binding.toolBar.setTitle(R.string.select_font)
         binding.toolBar.inflateMenu(R.menu.font_select)
@@ -111,25 +177,27 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
         }
     }
 
+    private fun selectDefaultFontAction() {
+        if (!shouldSelectSystemTypeface(callBack)) {
+            onDefaultFontChange()
+            dismissAllowingStateLoss()
+            return
+        }
+        val requireContext = requireContext()
+        alert(titleResource = R.string.system_typeface) {
+            items(
+                requireContext.resources.getStringArray(R.array.system_typefaces).toList()
+            ) { _, i ->
+                AppConfig.systemTypefaces = i
+                onDefaultFontChange()
+                dismissAllowingStateLoss()
+            }
+        }
+    }
+
     override fun onMenuItemClick(item: MenuItem?): Boolean {
         when (item?.itemId) {
-            R.id.menu_default -> {
-                if (!shouldSelectSystemTypeface(callBack)) {
-                    onDefaultFontChange()
-                    dismissAllowingStateLoss()
-                    return true
-                }
-                val requireContext = requireContext()
-                alert(titleResource = R.string.system_typeface) {
-                    items(
-                        requireContext.resources.getStringArray(R.array.system_typefaces).toList()
-                    ) { _, i ->
-                        AppConfig.systemTypefaces = i
-                        onDefaultFontChange()
-                        dismissAllowingStateLoss()
-                    }
-                }
-            }
+            R.id.menu_default -> selectDefaultFontAction()
             R.id.menu_other -> {
                 openFolder()
             }
@@ -184,7 +252,11 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
             mergeFontItems(arrayListOf(), getLocalFonts())
         }.onSuccess {
             if (it.isNotEmpty()) {
-                adapter.setItems(it)
+                if (useExpressiveUi) {
+                    expressiveFonts.value = it
+                } else {
+                    adapter.setItems(it)
+                }
             } else if (openFolderWhenEmpty) {
                 openFolder()
             }
@@ -222,7 +294,11 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
             } ?: ArrayList()
             mergeFontItems(fontItems, getLocalFonts())
         }.onSuccess {
-            adapter.setItems(it)
+            if (useExpressiveUi) {
+                expressiveFonts.value = it
+            } else {
+                adapter.setItems(it)
+            }
         }.onError {
             AppLog.put("加载字体文件失败\n${it.localizedMessage}", it)
             toastOnUi("getFontFiles:${it.localizedMessage}")

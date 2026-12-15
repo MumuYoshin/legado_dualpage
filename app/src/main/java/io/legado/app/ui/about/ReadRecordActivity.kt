@@ -49,14 +49,24 @@ import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putInt
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.showDialogFragment
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.os.bundleOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 internal fun formatDuring(mss: Long, useDays: Boolean = false, showSeconds: Boolean = true): String {
     val totalHours = mss / (1000 * 60 * 60)
@@ -76,6 +86,10 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     private val adapter by lazy { RecordAdapter(this) }
     private var dataJob: Job? = null
     private var booksByIdentity: Map<Pair<String, String>, Book> = emptyMap()
+    private var recordsById: Map<String, ReadRecordShow> = emptyMap()
+    private var useExpressiveUi: Boolean = false
+    private val expressiveState = MutableStateFlow(ReadRecordUiState())
+    private val expressiveDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
     private var sortMode
         get() = LocalConfig.getInt("readRecordSort")
         set(value) {
@@ -88,15 +102,64 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     override val binding by viewBinding(ActivityReadRecordBinding::inflate)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        ReadRecordExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onSearchQueryChange = { query ->
+                                expressiveState.update { it.copy(searchQuery = query) }
+                                initData(query)
+                            },
+                            onSelectSortMode = { mode ->
+                                sortMode = mode
+                                initData(expressiveState.value.searchQuery)
+                            },
+                            onToggleEnableRecord = { enabled ->
+                                AppConfig.enableReadRecord = enabled
+                                expressiveState.update { it.copy(enableReadRecord = enabled) }
+                            },
+                            onToggleUseDays = { enabled ->
+                                AppConfig.readRecordUseDays = enabled
+                                initData(expressiveState.value.searchQuery)
+                            },
+                            onToggleShowSeconds = { enabled ->
+                                AppConfig.readRecordShowSeconds = enabled
+                                initData(expressiveState.value.searchQuery)
+                            },
+                            onClearAll = { clearRecords() },
+                            onItemClick = { item -> openReadRecordBook(item.bookName, item.rawAuthor) },
+                            onItemLongClick = { item ->
+                                showDialogFragment(ReadRecordEditDialog().apply {
+                                    arguments = bundleOf("bookName" to item.bookName, "author" to item.rawAuthor)
+                                })
+                            },
+                            onItemDelete = { item ->
+                                recordsById[item.id]?.let { record ->
+                                    sureDelRecord(record)
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+            return
+        }
         initView()
     }
 
     override fun onResume() {
         super.onResume()
-        initData()
+        initData(if (useExpressiveUi) expressiveState.value.searchQuery else null)
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.book_read_record, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -200,7 +263,7 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
         })
     }
 
-    private fun initData(searchKey: String? = searchView.query?.toString()) {
+    private fun initData(searchKey: String? = if (useExpressiveUi) expressiveState.value.searchQuery else searchView.query?.toString()) {
         dataJob?.cancel()
         dataJob = lifecycleScope.launch {
             val (allRecords, readRecords, books) = withContext(IO) {
@@ -222,6 +285,52 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
                 Triple(all, sorted, bookshelf)
             }
             booksByIdentity = books
+            if (useExpressiveUi) {
+                val useDays = AppConfig.readRecordUseDays
+                val showSeconds = AppConfig.readRecordShowSeconds
+                val (totalCount, totalDuration) = summarizeReadRecordDurations(
+                    durationsMillis = allRecords.map { it.readTime },
+                    useDays = useDays,
+                    showSeconds = showSeconds,
+                )
+                val mappedRecords = LinkedHashMap<String, ReadRecordShow>(readRecords.size)
+                val uiItems = readRecords.mapIndexed { index, record ->
+                    val id = "${record.bookName}\u0000${record.author}\u0000$index"
+                    mappedRecords[id] = record
+                    val author = if (record.hasCombinedAuthors) {
+                        getString(R.string.read_record_legacy_authors, record.displayAuthor)
+                    } else {
+                        record.displayAuthor.ifBlank { getString(R.string.read_record_no_author) }
+                    }
+                    val chapter = books[record.bookName to record.author]?.durChapterTitle
+                        ?.takeIf { it.isNotBlank() }
+                        ?: record.lastChapterTitle?.takeIf { it.isNotBlank() }
+                        ?: ""
+                    ReadRecordItemUi(
+                        id = id,
+                        bookName = record.bookName,
+                        rawAuthor = record.author,
+                        displayAuthor = author,
+                        chapterTitle = chapter,
+                        durationLabel = formatDuring(record.readTime, useDays, showSeconds),
+                        lastReadLabel = if (record.lastRead > 0) expressiveDateFormat.format(record.lastRead) else "",
+                    )
+                }
+                recordsById = mappedRecords
+                expressiveState.value = ReadRecordUiState(
+                    amoledPureBlack = getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+                    isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                    totalBookCount = totalCount,
+                    totalDurationLabel = totalDuration,
+                    searchQuery = searchKey.orEmpty(),
+                    sortMode = sortMode,
+                    enableReadRecord = AppConfig.enableReadRecord,
+                    useDays = useDays,
+                    showSeconds = showSeconds,
+                    items = uiItems,
+                )
+                return@launch
+            }
             val simple = AppConfig.readRecordSimpleLayout
             binding.compactSummary.isVisible = simple
             binding.enhancedSummary.root.isVisible = !simple
@@ -235,6 +344,64 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     }
 
     internal fun onRecordMetadataSaved() = initData()
+
+    private fun openReadRecordBook(bookName: String, rawAuthor: String) {
+        lifecycleScope.launch {
+            val book = withContext(IO) {
+                appDb.bookDao.findByName(bookName)
+                    .filter { it.author == rawAuthor }
+                    .maxByOrNull { it.durChapterTime }
+            }
+            if (book == null) {
+                SearchActivity.start(this@ReadRecordActivity, bookName)
+            } else {
+                startActivityForBook(book)
+            }
+        }
+    }
+
+    private fun sureDelRecord(item: ReadRecordShow) {
+        alert(R.string.delete) {
+            val author = item.displayAuthor.ifBlank { getString(R.string.read_record_no_author) }
+            setMessage(getString(R.string.sure_del_any, "${item.bookName} · $author"))
+            yesButton {
+                lifecycleScope.launch {
+                    withContext(IO) {
+                        appDb.readRecordDao.deleteByBook(item.bookName, item.author)
+                        ReadRecordCoverCache.prune()
+                    }
+                    initData()
+                }
+            }
+            noButton()
+            if (item.hasCombinedAuthors && ReadRecordAuthors.decode(item.author).size > 1) {
+                neutralButton(R.string.read_record_remove_author) { removeAuthorFromRecord(item) }
+            }
+        }
+    }
+
+    private fun removeAuthorFromRecord(item: ReadRecordShow) {
+        val authors = ReadRecordAuthors.decode(item.author).toList()
+        alert(R.string.read_record_remove_author) {
+            items(authors) { _, index ->
+                val removedAuthor = authors[index]
+                alert(R.string.read_record_remove_author) {
+                    setMessage(getString(R.string.read_record_remove_author_confirm, removedAuthor))
+                    yesButton {
+                        lifecycleScope.launch {
+                            withContext(IO) {
+                                appDb.readRecordDao.removeLegacyAuthor(item.bookName, item.author, removedAuthor)
+                                ReadRecordCoverCache.prune()
+                            }
+                            initData()
+                        }
+                    }
+                    noButton()
+                }
+            }
+            noButton()
+        }
+    }
 
     private fun bindSummary(records: List<ReadRecordShow>) {
         val count = records.size.toString()

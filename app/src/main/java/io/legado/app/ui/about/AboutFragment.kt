@@ -95,7 +95,7 @@ class AboutFragment : PreferenceFragmentCompat() {
         return false
     }
 
-    private fun saveLog() {
+    internal fun saveLog() {
         Coroutine.async {
             val backupPath = AppConfig.backupPath ?: let {
                 appCtx.toastOnUi("未设置备份目录")
@@ -114,7 +114,7 @@ class AboutFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun createHeapDump() {
+    internal fun createHeapDump() {
         Coroutine.async {
             val backupPath = AppConfig.backupPath ?: let {
                 appCtx.toastOnUi("未设置备份目录")

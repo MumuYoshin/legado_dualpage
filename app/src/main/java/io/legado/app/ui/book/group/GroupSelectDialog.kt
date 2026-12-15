@@ -1,12 +1,19 @@
 package io.legado.app.ui.book.group
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.widget.Toolbar
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -19,18 +26,22 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.DialogBookGroupPickerBinding
 import io.legado.app.databinding.ItemGroupSelectBinding
+import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
+private const val PREF_GROUP_SELECT_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 class GroupSelectDialog() : BaseDialogFragment(R.layout.dialog_book_group_picker),
     Toolbar.OnMenuItemClickListener {
@@ -48,13 +59,68 @@ class GroupSelectDialog() : BaseDialogFragment(R.layout.dialog_book_group_picker
     private val adapter by lazy { GroupAdapter(requireContext()) }
     private val callBack get() = (activity as? CallBack)
     private var groupId: Long = 0
+    private var useExpressiveUi: Boolean = false
+    private val expressiveGroups = MutableStateFlow<List<BookGroup>>(emptyList())
+    private val expressiveSelectedMask = MutableStateFlow(0L)
 
     override fun onStart() {
         super.onStart()
-        setLayout(0.9f, 0.9f)
+        if (useExpressiveUi) {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog?.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setDimAmount(0f)
+            }
+        } else {
+            setLayout(0.9f, 0.9f)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        arguments?.let {
+            groupId = it.getLong("groupId")
+            requestCode = it.getInt("requestCode", -1)
+        }
+        expressiveSelectedMask.value = groupId
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val groups by expressiveGroups.collectAsStateWithLifecycle()
+                val selectedMask by expressiveSelectedMask.collectAsStateWithLifecycle()
+                GroupSelectOverlaySheet(
+                    groups = groups,
+                    selectedMask = selectedMask,
+                    amoledPureBlack = requireContext().getPrefBoolean(PREF_GROUP_SELECT_AMOLED_BLACK, false),
+                    onToggleGroup = { group, selected ->
+                        val next = toggleBookGroupBit(expressiveSelectedMask.value, group.groupId, selected)
+                        groupId = next
+                        expressiveSelectedMask.value = next
+                    },
+                    onAddGroup = { showDialogFragment(GroupEditDialog()) },
+                    onEditGroup = { group -> showDialogFragment(GroupEditDialog(group)) },
+                    onConfirm = {
+                        callBack?.upGroup(requestCode, groupId)
+                        dismissAllowingStateLoss()
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (useExpressiveUi) {
+            initData()
+            return
+        }
         binding.toolBar.setBackgroundColor(primaryColor)
         arguments?.let {
             groupId = it.getLong("groupId")
@@ -88,7 +154,11 @@ class GroupSelectDialog() : BaseDialogFragment(R.layout.dialog_book_group_picker
     private fun initData() {
         lifecycleScope.launch {
             appDb.bookGroupDao.flowSelect().conflate().collect {
-                adapter.setItems(it)
+                if (useExpressiveUi) {
+                    expressiveGroups.value = it
+                } else {
+                    adapter.setItems(it)
+                }
             }
         }
     }
