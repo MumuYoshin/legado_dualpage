@@ -63,8 +63,17 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import splitties.init.appCtx
 import kotlin.math.abs
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel>(),
     BookAdapter.CallBack,
@@ -96,14 +105,164 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     private var precisionSearchMenuItem: MenuItem? = null
     private var showReadRecordMenuItem: MenuItem? = null
     private var isManualStopSearch = false
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(SearchExpressiveUiState())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        SearchExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onQueryChange = { newText ->
+                                expressiveState.update {
+                                    it.copy(query = newText, showInputHelp = true)
+                                }
+                                viewModel.stop()
+                                upHistory(newText.trim())
+                            },
+                            onSubmitSearch = { rawQuery ->
+                                submitExpressiveSearch(rawQuery)
+                            },
+                            onStopSearch = {
+                                isManualStopSearch = true
+                                expressiveState.update { it.copy(isManualStopped = true) }
+                                viewModel.stop()
+                            },
+                            onLoadMore = {
+                                if (!isManualStopSearch && viewModel.isSearchLiveData.value == false &&
+                                    viewModel.searchKey.isNotEmpty() && viewModel.hasMore
+                                ) {
+                                    viewModel.search("")
+                                }
+                            },
+                            onShowHistory = {
+                                expressiveState.update { it.copy(showInputHelp = true) }
+                                upHistory(expressiveState.value.query.trim())
+                            },
+                            onClickBook = { item ->
+                                showBookInfo(item.name, item.author, item.bookUrl)
+                            },
+                            onClickShelfMatch = { item ->
+                                showBookInfo(item.name, item.author, item.bookUrl)
+                            },
+                            onClickHistory = { key ->
+                                searchHistory(key)
+                            },
+                            onDeleteHistory = { keyword ->
+                                deleteHistory(keyword)
+                            },
+                            onClearHistory = {
+                                alertClearHistory()
+                            },
+                            onTogglePrecisionSearch = {
+                                val next = !getPrefBoolean(PreferKey.precisionSearch)
+                                putPrefBoolean(PreferKey.precisionSearch, next)
+                                expressiveState.update { it.copy(precisionSearch = next) }
+                                val currentQuery = expressiveState.value.query.trim()
+                                if (currentQuery.isNotEmpty() && !expressiveState.value.showInputHelp) {
+                                    submitExpressiveSearch(currentQuery)
+                                }
+                            },
+                            onToggleShowReadRecord = {
+                                AppConfig.showSearchReadRecord = !AppConfig.showSearchReadRecord
+                                expressiveState.update {
+                                    it.copy(showReadRecord = AppConfig.showSearchReadRecord)
+                                }
+                                refreshExpressiveResults(viewModel.searchBookLiveData.value.orEmpty())
+                            },
+                            onSelectAllScope = {
+                                viewModel.searchScope.update("")
+                            },
+                            onToggleGroupScope = { group ->
+                                val selected = viewModel.searchScope.displayNames
+                                if (selected.contains(group)) {
+                                    viewModel.searchScope.remove(group)
+                                } else {
+                                    viewModel.searchScope.update(group)
+                                }
+                            },
+                            onOpenAdvancedScopeDialog = {
+                                alertSearchScope()
+                            },
+                            onOpenFilterDialog = {
+                                showSearchResultFilterDialog()
+                            },
+                            onOpenSourceManage = {
+                                startActivity<BookSourceActivity>()
+                            },
+                            onOpenLog = {
+                                showDialogFragment(AppLogDialog())
+                            },
+                        )
+                    }
+                }
+            )
+            initData()
+            upHistory("")
+            receiptIntent(intent)
+            return
+        }
         binding.llInputHelp.setBackgroundColor(backgroundColor)
         initRecyclerView()
         initSearchView()
         initOtherView()
         initData()
         receiptIntent(intent)
+    }
+
+    private fun syncExpressivePreferences() {
+        val rawFilter = getPrefString(PreferKey.searchResultFilter).orEmpty()
+        expressiveState.update {
+            it.copy(
+                precisionSearch = getPrefBoolean(PreferKey.precisionSearch),
+                showReadRecord = AppConfig.showSearchReadRecord,
+                scopeDisplay = viewModel.searchScope.display,
+                isAllScope = viewModel.searchScope.isAll(),
+                selectedScopeNames = viewModel.searchScope.displayNames,
+                activeFilterCount = countActiveFilterWords(rawFilter),
+                isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                amoledPureBlack = getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            )
+        }
+    }
+
+    private fun submitExpressiveSearch(rawQuery: String) {
+        val searchKey = rawQuery.trim()
+        if (searchKey.isEmpty()) return
+        isManualStopSearch = false
+        expressiveState.update {
+            it.copy(
+                query = searchKey,
+                showInputHelp = false,
+                isManualStopped = false,
+            )
+        }
+        viewModel.saveSearchKey(searchKey)
+        viewModel.searchKey = ""
+        viewModel.search(searchKey)
+    }
+
+    private fun refreshExpressiveResults(rawBooks: List<SearchBook>) {
+        val filtered = filterSearchResults(
+            rawBooks,
+            getPrefString(PreferKey.searchResultFilter).orEmpty(),
+        )
+        val mapped = filtered.map { book ->
+            mapSearchBookToUiItem(
+                book = book,
+                trimmedIntro = book.trimIntro(this),
+                isInBookshelf = isInBookshelf(book),
+                hasReadRecord = hasReadRecord(book),
+            )
+        }
+        expressiveState.update { it.copy(results = mapped) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -113,6 +272,11 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
 
     override fun onResume() {
         super.onResume()
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            refreshExpressiveResults(viewModel.searchBookLiveData.value.orEmpty())
+            return
+        }
         showReadRecordMenuItem?.isChecked = AppConfig.showSearchReadRecord
         viewModel.upAdapterLiveData.postValue("hasReadRecord")
     }
@@ -311,7 +475,13 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
 
     private fun initData() {
         viewModel.searchScope.stateLiveData.observe(this) {
-            if (!binding.llInputHelp.isVisible) {
+            if (useExpressiveUi) {
+                syncExpressivePreferences()
+                val currentQuery = expressiveState.value.query.trim()
+                if (!expressiveState.value.showInputHelp && currentQuery.isNotEmpty()) {
+                    submitExpressiveSearch(currentQuery)
+                }
+            } else if (!binding.llInputHelp.isVisible) {
                 searchView.query?.toString()?.trim()?.let {
                     searchView.setQuery(it, true)
                 }
@@ -325,21 +495,34 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             }
         }
         viewModel.searchBookLiveData.observe(this) {
-            adapter.setItems(
-                filterSearchResults(
-                    it,
-                    getPrefString(PreferKey.searchResultFilter).orEmpty()
+            if (useExpressiveUi) {
+                refreshExpressiveResults(it)
+            } else {
+                adapter.setItems(
+                    filterSearchResults(
+                        it,
+                        getPrefString(PreferKey.searchResultFilter).orEmpty()
+                    )
                 )
-            )
+            }
         }
         viewModel.searchProgressLiveData.observe(this) { (searched, total) ->
-            binding.refreshProgressBar.maxProgress = total
-            binding.refreshProgressBar.setDurProgress(searched)
-            binding.tvSearchProgress.text = "$searched/$total"
+            if (useExpressiveUi) {
+                expressiveState.update {
+                    it.copy(searchedCount = searched, totalCount = total)
+                }
+            } else {
+                binding.refreshProgressBar.maxProgress = total
+                binding.refreshProgressBar.setDurProgress(searched)
+                binding.tvSearchProgress.text = "$searched/$total"
+            }
         }
         lifecycleScope.launch {
             appDb.bookSourceDao.flowEnabledGroups().collect {
                 groups = it
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(availableGroups = it) }
+                }
             }
         }
         lifecycleScope.launch {
@@ -361,8 +544,20 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
         val searchScope = intent?.getStringExtra("searchScope")
         searchScope?.let {
             viewModel.searchScope.update(searchScope, postValue = false, save = false)
+            if (useExpressiveUi) {
+                syncExpressivePreferences()
+            }
         }
         val key = intent?.getStringExtra("key")
+        if (useExpressiveUi) {
+            if (key.isNullOrBlank()) {
+                expressiveState.update { it.copy(showInputHelp = true) }
+                upHistory(expressiveState.value.query.trim())
+            } else {
+                submitExpressiveSearch(key)
+            }
+            return
+        }
         if (key.isNullOrBlank()) {
             searchView.findViewById<TextView>(androidx.appcompat.R.id.search_src_text)
                 .requestFocus()
@@ -405,18 +600,27 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
         booksFlowJob?.cancel()
         booksFlowJob = lifecycleScope.launch {
             if (key.isNullOrBlank()) {
-                binding.tvBookShow.gone()
-                binding.rvBookshelfSearch.gone()
+                if (useExpressiveUi) {
+                    expressiveState.update { it.copy(bookshelfMatches = emptyList()) }
+                } else {
+                    binding.tvBookShow.gone()
+                    binding.rvBookshelfSearch.gone()
+                }
             } else {
                 appDb.bookDao.flowSearch(key).conflate().collect {
-                    if (it.isEmpty()) {
-                        binding.tvBookShow.gone()
-                        binding.rvBookshelfSearch.gone()
+                    if (useExpressiveUi) {
+                        val matches = it.map(::mapShelfBookToMatchItem)
+                        expressiveState.update { state -> state.copy(bookshelfMatches = matches) }
                     } else {
-                        binding.tvBookShow.visible()
-                        binding.rvBookshelfSearch.visible()
+                        if (it.isEmpty()) {
+                            binding.tvBookShow.gone()
+                            binding.rvBookshelfSearch.gone()
+                        } else {
+                            binding.tvBookShow.visible()
+                            binding.rvBookshelfSearch.visible()
+                        }
+                        bookAdapter.setItems(it)
                     }
-                    bookAdapter.setItems(it)
                 }
             }
         }
@@ -428,11 +632,15 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             }.catch {
                 AppLog.put("搜索界面获取搜索历史数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect {
-                historyKeyAdapter.setItems(it)
-                if (it.isEmpty()) {
-                    binding.tvClearHistory.invisible()
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(historyKeywords = it) }
                 } else {
-                    binding.tvClearHistory.visible()
+                    historyKeyAdapter.setItems(it)
+                    if (it.isEmpty()) {
+                        binding.tvClearHistory.invisible()
+                    } else {
+                        binding.tvClearHistory.visible()
+                    }
                 }
             }
         }
@@ -442,6 +650,10 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      * 开始搜索
      */
     private fun startSearch() {
+        if (useExpressiveUi) {
+            expressiveState.update { it.copy(isSearching = true, hasMore = viewModel.hasMore) }
+            return
+        }
         binding.refreshProgressBar.fontColor = accentColor
         binding.refreshProgressBar.visible()
         binding.tvSearchProgress.visible()
@@ -453,6 +665,17 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      * 搜索结束
      */
     private fun searchFinally() {
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    isSearching = false,
+                    hasMore = viewModel.hasMore,
+                    searchedCount = 0,
+                    totalCount = 0,
+                )
+            }
+            return
+        }
         binding.refreshProgressBar.gone()
         binding.refreshProgressBar.setDurProgress(0)
         binding.tvSearchProgress.gone()
@@ -465,9 +688,13 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
 
     override fun observeLiveBus() {
         viewModel.upAdapterLiveData.observe(this) {
-            adapter.notifyItemRangeChanged(0, adapter.itemCount, Bundle().apply {
-                putString(it, null)
-            })
+            if (useExpressiveUi) {
+                refreshExpressiveResults(viewModel.searchBookLiveData.value.orEmpty())
+            } else {
+                adapter.notifyItemRangeChanged(0, adapter.itemCount, Bundle().apply {
+                    putString(it, null)
+                })
+            }
         }
         viewModel.searchFinishLiveData.observe(this) { isEmpty ->
             if (!isEmpty || viewModel.searchScope.isAll()) return@observe
@@ -478,9 +705,14 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
                     setMessage("${displayScope}分组搜索结果为空，是否关闭精准搜索？")
                     yesButton {
                         appCtx.putPrefBoolean(PreferKey.precisionSearch, false)
-                        precisionSearchMenuItem?.isChecked = false
-                        viewModel.searchKey = ""
-                        viewModel.search(searchView.query.toString())
+                        if (useExpressiveUi) {
+                            expressiveState.update { it.copy(precisionSearch = false) }
+                            submitExpressiveSearch(expressiveState.value.query)
+                        } else {
+                            precisionSearchMenuItem?.isChecked = false
+                            viewModel.searchKey = ""
+                            viewModel.search(searchView.query.toString())
+                        }
                     }
                 } else {
                     setMessage("${displayScope}分组搜索结果为空，是否切换到全部分组？")
@@ -530,6 +762,20 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
      */
     override fun searchHistory(key: String) {
         lifecycleScope.launch {
+            if (useExpressiveUi) {
+                val currentQuery = expressiveState.value.query
+                when {
+                    currentQuery == key -> submitExpressiveSearch(key)
+                    withContext(IO) { appDb.bookDao.findByName(key).isEmpty() } -> {
+                        submitExpressiveSearch(key)
+                    }
+                    else -> {
+                        expressiveState.update { it.copy(query = key, showInputHelp = true) }
+                        upHistory(key)
+                    }
+                }
+                return@launch
+            }
             when {
                 searchView.query.toString() == key -> {
                     searchView.setQuery(key, true)
@@ -576,12 +822,19 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             okButton {
                 val filter = alertBinding.editView.text?.toString().orEmpty().trim()
                 putPrefString(PreferKey.searchResultFilter, filter)
-                adapter.setItems(
-                    filterSearchResults(
-                        viewModel.searchBookLiveData.value.orEmpty(),
-                        filter
+                if (useExpressiveUi) {
+                    expressiveState.update {
+                        it.copy(activeFilterCount = countActiveFilterWords(filter))
+                    }
+                    refreshExpressiveResults(viewModel.searchBookLiveData.value.orEmpty())
+                } else {
+                    adapter.setItems(
+                        filterSearchResults(
+                            viewModel.searchBookLiveData.value.orEmpty(),
+                            filter
+                        )
                     )
-                )
+                }
             }
             cancelButton()
         }

@@ -36,12 +36,22 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.showSoftInput
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.visible
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.help.config.AppConfig
+import io.legado.app.utils.getPrefBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
 
 
 class SearchContentActivity :
@@ -59,8 +69,76 @@ class SearchContentActivity :
     private var searchJob: Job? = null
     private var searchGeneration = 0L
     private var initJob: Job? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(SearchContentExpressiveUiState())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isComposeReaderOverlayEnabled
+        val searchResultList = if (viewModel.hasSearchState) viewModel.searchResultList.toList()
+            else IntentData.get<List<SearchResult>>("searchResultList")
+        val position = intent.getIntExtra("searchResultIndex", 0)
+        val noSearchResult = searchResultList == null
+        val bookUrl = intent.getStringExtra("bookUrl")
+        IntentData.get<ContentSearchAnchor>(intent.getStringExtra("searchAnchorKey"))?.let {
+            viewModel.searchAnchor = it
+        }
+
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    replaceEnabled = SearchContentViewModel.replaceEnabled,
+                    regexEnabled = SearchContentViewModel.regexReplace,
+                    scope = SearchContentViewModel.searchScope,
+                    isDarkTheme = AppConfig.isNightTheme,
+                    isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                )
+            }
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        SearchContentExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onQueryChange = { newText ->
+                                expressiveState.update { it.copy(query = newText) }
+                            },
+                            onSubmitSearch = { rawQuery ->
+                                startContentSearch(rawQuery.trim())
+                            },
+                            onStopSearch = {
+                                searchJob?.cancel()
+                            },
+                            onToggleReplace = {
+                                SearchContentViewModel.replaceEnabled = !SearchContentViewModel.replaceEnabled
+                                expressiveState.update { it.copy(replaceEnabled = SearchContentViewModel.replaceEnabled) }
+                            },
+                            onToggleRegex = {
+                                SearchContentViewModel.regexReplace = !SearchContentViewModel.regexReplace
+                                expressiveState.update { it.copy(regexEnabled = SearchContentViewModel.regexReplace) }
+                            },
+                            onSelectScope = { scope ->
+                                SearchContentViewModel.searchScope = scope
+                                expressiveState.update { it.copy(scope = scope) }
+                                val q = viewModel.lastQuery.ifBlank { expressiveState.value.query.trim() }
+                                if (q.isNotBlank()) startContentSearch(q)
+                            },
+                            onClickResult = { result, index ->
+                                openSearchResult(result, index)
+                            },
+                        )
+                    }
+                }
+            )
+            if (bookUrl == null) return
+            viewModel.initBook(bookUrl) {
+                initSearchResultList(searchResultList, position)
+                initBook(noSearchResult)
+            }
+            return
+        }
+
         val bbg = bottomBackground
         val btc = getPrimaryTextColor(ColorUtils.isColorLight(bbg))
         binding.llSearchBaseInfo.setBackgroundColor(bbg)
@@ -68,17 +146,10 @@ class SearchContentActivity :
         binding.tvCurrentSearchInfo.setTextColor(btc)
         binding.ivSearchContentTop.setColorFilter(btc)
         binding.ivSearchContentBottom.setColorFilter(btc)
-        val searchResultList = if (viewModel.hasSearchState) viewModel.searchResultList.toList()
-            else IntentData.get<List<SearchResult>>("searchResultList")
-        val position = intent.getIntExtra("searchResultIndex", 0)
-        val noSearchResult = searchResultList == null
         initSearchView(noSearchResult)
         initRecyclerView()
         initView()
-        val bookUrl = intent.getStringExtra("bookUrl") ?: return
-        IntentData.get<ContentSearchAnchor>(intent.getStringExtra("searchAnchorKey"))?.let {
-            viewModel.searchAnchor = it
-        }
+        if (bookUrl == null) return
         viewModel.initBook(bookUrl) {
             initSearchResultList(searchResultList, position)
             initBook(noSearchResult)
@@ -86,6 +157,7 @@ class SearchContentActivity :
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.content_search, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -135,6 +207,17 @@ class SearchContentActivity :
             viewModel.lastQuery = list.firstOrNull()?.query?.takeIf { it.isNotBlank() }
                 ?: intent.getStringExtra("searchWord").orEmpty()
             viewModel.hasSearchState = true
+        }
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    query = viewModel.lastQuery,
+                    results = list,
+                    statusMessage = viewModel.searchResultMessage?.let { resId -> getString(resId) },
+                    initialScrollIndex = position,
+                )
+            }
+            return
         }
         adapter.setItems(list)
         viewModel.searchResultMessage?.let {
@@ -191,14 +274,23 @@ class SearchContentActivity :
 
     @SuppressLint("SetTextI18n")
     private fun initBook(submit: Boolean = true) {
-        binding.tvCurrentSearchInfo.text =
-            this.getString(R.string.search_content_size) + ": ${viewModel.searchResultCounts}"
+        if (!useExpressiveUi) {
+            binding.tvCurrentSearchInfo.text =
+                this.getString(R.string.search_content_size) + ": ${viewModel.searchResultCounts}"
+        }
         viewModel.book?.let {
             initCacheFileNames(it)
             durChapterIndex = intent.getIntExtra("searchChapterIndex", it.durChapterIndex)
             val query = if (viewModel.hasSearchState) viewModel.lastQuery
                 else intent.getStringExtra("searchWord").orEmpty()
-            searchView.setQuery(query, submit)
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(query = query) }
+                if (submit && query.isNotBlank()) {
+                    startContentSearch(query)
+                }
+            } else {
+                searchView.setQuery(query, submit)
+            }
         }
     }
 
@@ -207,7 +299,9 @@ class SearchContentActivity :
             withContext(IO) {
                 viewModel.cacheChapterNames.addAll(BookHelp.getChapterFiles(book))
             }
-            adapter.notifyItemRangeChanged(0, adapter.itemCount, true)
+            if (!useExpressiveUi) {
+                adapter.notifyItemRangeChanged(0, adapter.itemCount, true)
+            }
         }
     }
 
@@ -216,7 +310,9 @@ class SearchContentActivity :
             viewModel.book?.bookUrl?.let { bookUrl ->
                 if (book.bookUrl == bookUrl) {
                     viewModel.cacheChapterNames.add(chapter.getFileName())
-                    adapter.notifyItemChanged(chapter.index, true)
+                    if (!useExpressiveUi) {
+                        adapter.notifyItemChanged(chapter.index, true)
+                    }
                 }
             }
         }
@@ -235,15 +331,27 @@ class SearchContentActivity :
             ReadBookConfig.splitChapterTitle,
             ReadBookConfig.titleMode == 2,
         )
-        adapter.clearItems()
         viewModel.searchResultList.clear()
         viewModel.searchResultCounts = 0
         viewModel.hasSearchState = true
         viewModel.lastQuery = query
         viewModel.searchResultMessage = null
-        binding.tvCurrentSearchInfo.text = getString(R.string.search_content_size) + ": 0"
-        binding.refreshProgressBar.isAutoLoading = true
-        binding.fbStop.visible()
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    query = query,
+                    results = emptyList(),
+                    statusMessage = null,
+                    isSearching = true,
+                    initialScrollIndex = 0,
+                )
+            }
+        } else {
+            adapter.clearItems()
+            binding.tvCurrentSearchInfo.text = getString(R.string.search_content_size) + ": 0"
+            binding.refreshProgressBar.isAutoLoading = true
+            binding.fbStop.visible()
+        }
         searchJob = lifecycleScope.launch {
             try {
                 initJob?.join()
@@ -278,14 +386,25 @@ class SearchContentActivity :
                     if (searchResults.isNotEmpty()) {
                         viewModel.searchResultList.addAll(searchResults)
                         viewModel.searchResultCounts = viewModel.searchResultList.size
-                        binding.tvCurrentSearchInfo.text =
-                            getString(R.string.search_content_size) + ": ${viewModel.searchResultCounts}"
-                        adapter.addItems(searchResults)
+                        if (useExpressiveUi) {
+                            val snapshot = viewModel.searchResultList.toList()
+                            expressiveState.update { it.copy(results = snapshot) }
+                        } else {
+                            binding.tvCurrentSearchInfo.text =
+                                getString(R.string.search_content_size) + ": ${viewModel.searchResultCounts}"
+                            adapter.addItems(searchResults)
+                        }
                     }
                 }
                 if (viewModel.searchResultCounts == 0) {
                     viewModel.searchResultMessage = R.string.search_content_empty
-                    adapter.addItem(SearchResult(resultText = getString(R.string.search_content_empty)))
+                    if (useExpressiveUi) {
+                        expressiveState.update {
+                            it.copy(statusMessage = getString(R.string.search_content_empty))
+                        }
+                    } else {
+                        adapter.addItem(SearchResult(resultText = getString(R.string.search_content_empty)))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -293,13 +412,23 @@ class SearchContentActivity :
                 ensureActive()
                 if (generation != searchGeneration) return@launch
                 viewModel.searchResultMessage = R.string.content_search_anchor_unavailable
-                adapter.addItem(SearchResult(resultText = getString(R.string.content_search_anchor_unavailable)))
+                if (useExpressiveUi) {
+                    expressiveState.update {
+                        it.copy(statusMessage = getString(R.string.content_search_anchor_unavailable))
+                    }
+                } else {
+                    adapter.addItem(SearchResult(resultText = getString(R.string.content_search_anchor_unavailable)))
+                }
             } catch (e: Exception) {
                 AppLog.put("全文搜索出错\n${e.localizedMessage}", e)
             } finally {
                 if (generation == searchGeneration) {
-                    binding.fbStop.invisible()
-                    binding.refreshProgressBar.isAutoLoading = false
+                    if (useExpressiveUi) {
+                        expressiveState.update { it.copy(isSearching = false) }
+                    } else {
+                        binding.fbStop.invisible()
+                        binding.refreshProgressBar.isAutoLoading = false
+                    }
                 }
             }
         }

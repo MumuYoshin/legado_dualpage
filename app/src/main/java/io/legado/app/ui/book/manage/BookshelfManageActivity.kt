@@ -62,7 +62,17 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlin.math.max
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 /**
  * 书架管理
@@ -90,6 +100,8 @@ class BookshelfManageActivity :
     }
     private var books: List<Book>? = null
     private val waitDialog by lazy { WaitDialog(this) }
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(BookshelfManageExpressiveUiState())
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             alert(R.string.export_success) {
@@ -110,6 +122,123 @@ class BookshelfManageActivity :
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         viewModel.groupId = intent.getLongExtra("groupId", -1)
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            waitDialog.setOnCancelListener {
+                viewModel.batchChangeSourceCoroutine?.cancel()
+                viewModel.batchPersistCoverCoroutine?.cancel()
+            }
+            lifecycleScope.launch {
+                viewModel.groupName = withContext(IO) {
+                    appDb.bookGroupDao.getByID(viewModel.groupId)?.groupName
+                        ?: getString(R.string.no_group)
+                }
+                expressiveState.update {
+                    it.copy(groupId = viewModel.groupId, groupName = viewModel.groupName.orEmpty())
+                }
+            }
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        BookshelfManageExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onSearchQueryChange = { query ->
+                                expressiveState.update { it.copy(searchQuery = query) }
+                                upBookData()
+                            },
+                            onToggleSelectBook = { url ->
+                                expressiveState.update {
+                                    it.copy(selectedUrls = toggleManageSelection(it.selectedUrls, url))
+                                }
+                            },
+                            onToggleSelectAll = {
+                                expressiveState.update {
+                                    it.copy(
+                                        selectedUrls = toggleManageSelectAll(
+                                            it.selectedUrls,
+                                            it.books.map(Book::bookUrl),
+                                        ),
+                                    )
+                                }
+                            },
+                            onInvertSelection = {
+                                expressiveState.update {
+                                    it.copy(
+                                        selectedUrls = invertManageSelection(
+                                            it.selectedUrls,
+                                            it.books.map(Book::bookUrl),
+                                        ),
+                                    )
+                                }
+                            },
+                            onSelectInterval = {
+                                expressiveState.update {
+                                    it.copy(
+                                        selectedUrls = selectIntervalBetweenChecked(
+                                            it.selectedUrls,
+                                            it.books.map(Book::bookUrl),
+                                        ),
+                                    )
+                                }
+                            },
+                            onClearSelection = {
+                                expressiveState.update { it.copy(selectedUrls = emptySet()) }
+                            },
+                            onOpenBookInfo = { book -> openBook(book) },
+                            onSelectGroup = { group ->
+                                viewModel.groupId = group.groupId
+                                viewModel.groupName = group.groupName
+                                expressiveState.update {
+                                    it.copy(
+                                        groupId = group.groupId,
+                                        groupName = group.groupName,
+                                        selectedUrls = emptySet(),
+                                    )
+                                }
+                                upBookDataByGroupId()
+                            },
+                            onOpenGroupManage = { showDialogFragment<GroupManageDialog>() },
+                            onToggleOpenInfoByTitle = {
+                                AppConfig.openBookInfoByClickTitle = !AppConfig.openBookInfoByClickTitle
+                                syncExpressivePreferences()
+                            },
+                            onExportAllUseBookSource = {
+                                viewModel.saveAllUseBookSourceToFile { file ->
+                                    exportDir.launch {
+                                        mode = HandleFileContract.EXPORT
+                                        fileData = HandleFileContract.FileData(
+                                            "bookSource.json",
+                                            file,
+                                            "application/json",
+                                        )
+                                    }
+                                }
+                            },
+                            onBatchMoveToGroup = { selectGroup(groupRequestCode, 0) },
+                            onBatchAddToGroup = { selectGroup(addToGroupRequestCode, 0) },
+                            onBatchRemoveFromGroup = { selectGroup(removeToGroupRequestCode, 0) },
+                            onBatchChangeSource = { showDialogFragment<SourcePickerDialog>() },
+                            onBatchClearCache = { viewModel.clearCache(currentSelection()) },
+                            onBatchEnableUpdate = { viewModel.upCanUpdate(currentSelection(), true) },
+                            onBatchDisableUpdate = { viewModel.upCanUpdate(currentSelection(), false) },
+                            onBatchUpdateToc = { updateBooksToc() },
+                            onBatchPersistCovers = { viewModel.persistNetworkCovers(currentSelection()) },
+                            onBatchRestoreNetworkCovers = { alertRestoreNetworkCovers() },
+                            onBatchRestoreSourceCovers = { alertRestoreSourceCovers() },
+                            onBatchCreateUpdateTasks = { showCreateBookUpdateTasksDialog() },
+                            onBatchDelete = { alertDelSelection() },
+                        )
+                    }
+                }
+            )
+            initGroupData()
+            upBookDataByGroupId()
+            return
+        }
         lifecycleScope.launch {
             viewModel.groupName = withContext(IO) {
                 appDb.bookGroupDao.getByID(viewModel.groupId)?.groupName
@@ -122,6 +251,22 @@ class BookshelfManageActivity :
         initOtherView()
         initGroupData()
         upBookDataByGroupId()
+    }
+
+    private fun syncExpressivePreferences() {
+        expressiveState.update {
+            it.copy(
+                openBookInfoByClickTitle = AppConfig.openBookInfoByClickTitle,
+                isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                amoledPureBlack = getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            )
+        }
+    }
+
+    private fun currentSelection(): List<Book> {
+        if (!useExpressiveUi) return adapter.selection
+        val selectedUrls = expressiveState.value.selectedUrls
+        return expressiveState.value.books.filter { it.bookUrl in selectedUrls }
     }
 
     override fun observeLiveBus() {
@@ -150,11 +295,13 @@ class BookshelfManageActivity :
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.bookshelf_manage, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         this.menu = menu
         menu.findItem(R.id.menu_open_book_info_by_click_title)?.isChecked =
             AppConfig.openBookInfoByClickTitle
@@ -228,8 +375,12 @@ class BookshelfManageActivity :
             }.flowOn(IO).conflate().collect {
                 groupList.clear()
                 groupList.addAll(it)
-                adapter.notifyDataSetChanged()
-                upMenu()
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(groups = it) }
+                } else {
+                    adapter.notifyDataSetChanged()
+                    upMenu()
+                }
             }
         }
     }
@@ -266,13 +417,27 @@ class BookshelfManageActivity :
                 .conflate().collect {
                     books = it
                     upBookData()
-                    itemTouchCallback.isCanDrag = bookSort == 3
+                    if (!useExpressiveUi) {
+                        itemTouchCallback.isCanDrag = bookSort == 3
+                    }
                 }
         }
     }
 
     private fun upBookData() {
         books?.let { books ->
+            if (useExpressiveUi) {
+                val query = expressiveState.value.searchQuery.trim()
+                val filtered = if (query.isEmpty()) books else books.filter { it.contains(query) }
+                val validUrls = filtered.map(Book::bookUrl).toSet()
+                expressiveState.update {
+                    it.copy(
+                        books = filtered,
+                        selectedUrls = it.selectedUrls.intersect(validUrls),
+                    )
+                }
+                return
+            }
             val searchKey = searchView.query
             if (searchKey.isNullOrEmpty()) {
                 adapter.setItems(books)
@@ -320,16 +485,16 @@ class BookshelfManageActivity :
         when (item?.itemId) {
             R.id.menu_del_selection -> alertDelSelection()
             R.id.menu_update_enable ->
-                viewModel.upCanUpdate(adapter.selection, true)
+                viewModel.upCanUpdate(currentSelection(), true)
 
             R.id.menu_update_disable ->
-                viewModel.upCanUpdate(adapter.selection, false)
+                viewModel.upCanUpdate(currentSelection(), false)
 
             R.id.menu_add_to_group -> selectGroup(addToGroupRequestCode, 0)
             R.id.menu_remove_to_group -> selectGroup(removeToGroupRequestCode, 0)
             R.id.menu_change_source -> showDialogFragment<SourcePickerDialog>()
-            R.id.menu_clear_cache -> viewModel.clearCache(adapter.selection)
-            R.id.menu_persist_covers -> viewModel.persistNetworkCovers(adapter.selection)
+            R.id.menu_clear_cache -> viewModel.clearCache(currentSelection())
+            R.id.menu_persist_covers -> viewModel.persistNetworkCovers(currentSelection())
             R.id.menu_restore_network_covers -> alertRestoreNetworkCovers()
             R.id.menu_restore_source_covers -> alertRestoreSourceCovers()
             R.id.menu_check_selected_interval -> adapter.checkSelectedInterval()
@@ -345,7 +510,7 @@ class BookshelfManageActivity :
             messageResource = R.string.restore_network_covers_confirm
         ) {
             okButton {
-                viewModel.restoreNetworkCovers(adapter.selection)
+                viewModel.restoreNetworkCovers(currentSelection())
             }
             noButton()
         }
@@ -357,14 +522,14 @@ class BookshelfManageActivity :
             messageResource = R.string.restore_source_covers_confirm
         ) {
             okButton {
-                viewModel.restoreSourceCovers(adapter.selection)
+                viewModel.restoreSourceCovers(currentSelection())
             }
             noButton()
         }
     }
 
     private fun showCreateBookUpdateTasksDialog() {
-        val selectedBooks = filterBooksForTocUpdate(adapter.selection)
+        val selectedBooks = filterBooksForTocUpdate(currentSelection())
         if (selectedBooks.isEmpty()) {
             toastOnUi(R.string.no_book_can_update)
             return
@@ -399,7 +564,7 @@ class BookshelfManageActivity :
     }
 
     private fun updateBooksToc() {
-        val books = filterBooksForTocUpdate(adapter.selection)
+        val books = filterBooksForTocUpdate(currentSelection())
         if (books.isEmpty()) {
             toastOnUi(R.string.no_book_can_update)
             return
@@ -430,7 +595,10 @@ class BookshelfManageActivity :
             customView { view }
             okButton {
                 LocalConfig.deleteBookOriginal = checkBox.isChecked
-                viewModel.deleteBook(adapter.selection, checkBox.isChecked)
+                viewModel.deleteBook(currentSelection(), checkBox.isChecked)
+                if (useExpressiveUi) {
+                    expressiveState.update { it.copy(selectedUrls = emptySet()) }
+                }
             }
             noButton()
         }
@@ -444,7 +612,7 @@ class BookshelfManageActivity :
 
     override fun upGroup(requestCode: Int, groupId: Long) {
         when (requestCode) {
-            groupRequestCode -> adapter.selection.let { books ->
+            groupRequestCode -> currentSelection().let { books ->
                 val array = Array(books.size) {
                     books[it].copy(group = groupId)
                 }
@@ -457,7 +625,7 @@ class BookshelfManageActivity :
                 }
             }
 
-            addToGroupRequestCode -> adapter.selection.let { books ->
+            addToGroupRequestCode -> currentSelection().let { books ->
                 val array = Array(books.size) { index ->
                     val book = books[index]
                     book.copy(group = book.group or groupId)
@@ -465,7 +633,7 @@ class BookshelfManageActivity :
                 viewModel.updateBook(*array)
             }
 
-            removeToGroupRequestCode -> adapter.selection.let { books ->
+            removeToGroupRequestCode -> currentSelection().let { books ->
                 val array = Array(books.size) { index ->
                     val book = books[index]
                     book.copy(group = book.group and groupId.inv())
@@ -476,6 +644,7 @@ class BookshelfManageActivity :
     }
 
     override fun upSelectCount() {
+        if (useExpressiveUi) return
         binding.selectActionBar.upCountView(adapter.selection.size, adapter.getItems().size)
     }
 
@@ -514,7 +683,7 @@ class BookshelfManageActivity :
     }
 
     override fun sourceOnClick(source: BookSource) {
-        viewModel.changeSource(adapter.selection, source)
+        viewModel.changeSource(currentSelection(), source)
         viewModel.batchChangeSourceState.value = true
     }
 

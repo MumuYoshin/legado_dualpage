@@ -61,8 +61,19 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.help.book.isLocal
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import splitties.init.appCtx
 import kotlin.math.max
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 /**
  * cache/download 缓存界面
@@ -81,6 +92,9 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private var menu: Menu? = null
     private val groupList: ArrayList<BookGroup> = arrayListOf()
     private var groupId: Long = -1
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(CacheExpressiveUiState())
+    private var latestBooks: List<Book> = emptyList()
 
     private val exportDir = registerForActivityResult(HandleFileContract()) { result ->
         var isReadyPath = false
@@ -110,6 +124,103 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         groupId = intent.getLongExtra("groupId", -1)
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            lifecycleScope.launch {
+                val resolvedGroupName = withContext(IO) {
+                    appDb.bookGroupDao.getByID(groupId)?.groupName
+                        ?: getString(R.string.no_group)
+                }
+                expressiveState.update { it.copy(groupName = resolvedGroupName, groupId = groupId) }
+            }
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        CacheExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onToggleSelectBook = { url ->
+                                expressiveState.update {
+                                    it.copy(selectedUrls = toggleCacheSelection(it.selectedUrls, url))
+                                }
+                            },
+                            onToggleSelectAll = {
+                                expressiveState.update {
+                                    it.copy(
+                                        selectedUrls = toggleSelectAllCache(
+                                            it.selectedUrls,
+                                            it.books.map(CacheBookUiItem::bookUrl),
+                                        ),
+                                    )
+                                }
+                            },
+                            onClearSelection = {
+                                expressiveState.update { it.copy(selectedUrls = emptySet()) }
+                            },
+                            onToggleBookDownload = { item ->
+                                val model = CacheBook.cacheBookMap[item.bookUrl]
+                                if (model != null && !model.isStop()) {
+                                    CacheBook.remove(this@CacheActivity, item.bookUrl)
+                                } else {
+                                    CacheBook.start(this@CacheActivity, item.book, 0, item.book.lastChapterIndex)
+                                }
+                                refreshExpressiveBooks()
+                            },
+                            onExportBook = { index -> export(index) },
+                            onPrimaryDownloadAction = { startExpressiveDownload(fromStart = false) },
+                            onDownloadAllAction = { startExpressiveDownload(fromStart = true) },
+                            onSelectGroup = { group ->
+                                groupId = group.groupId
+                                expressiveState.update {
+                                    it.copy(
+                                        groupId = group.groupId,
+                                        groupName = group.groupName,
+                                        selectedUrls = emptySet(),
+                                    )
+                                }
+                                initBookData()
+                            },
+                            onExportAll = { exportAll() },
+                            onSelectExportFolder = { selectExportFolder(-1) },
+                            onEditExportFileName = { alertExportFileName() },
+                            onSelectExportType = { showExportTypeConfig() },
+                            onSelectExportCharset = { showCharsetConfig() },
+                            onToggleExportUseReplace = {
+                                AppConfig.exportUseReplace = !AppConfig.exportUseReplace
+                                syncExpressivePreferences()
+                            },
+                            onToggleCustomExport = {
+                                AppConfig.enableCustomExport = !AppConfig.enableCustomExport
+                                syncExpressivePreferences()
+                            },
+                            onToggleNoChapterName = {
+                                AppConfig.exportNoChapterName = !AppConfig.exportNoChapterName
+                                syncExpressivePreferences()
+                            },
+                            onToggleExportWebDav = {
+                                AppConfig.exportToWebDav = !AppConfig.exportToWebDav
+                                syncExpressivePreferences()
+                            },
+                            onToggleExportPics = {
+                                AppConfig.exportPictureFile = !AppConfig.exportPictureFile
+                                syncExpressivePreferences()
+                            },
+                            onToggleParallelExport = {
+                                AppConfig.parallelExportBook = !AppConfig.parallelExportBook
+                                syncExpressivePreferences()
+                            },
+                            onOpenLog = { showDialogFragment<AppLogDialog>() },
+                        )
+                    }
+                }
+            )
+            initGroupData()
+            initBookData()
+            return
+        }
         lifecycleScope.launch {
             binding.titleBar.subtitle = withContext(IO) {
                 appDb.bookGroupDao.getByID(groupId)?.groupName
@@ -121,7 +232,58 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         initBookData()
     }
 
+    private fun syncExpressivePreferences() {
+        expressiveState.update {
+            it.copy(
+                isDownloadingAny = CacheBook.isRun,
+                exportTypeLabel = getTypeName(),
+                exportCharset = AppConfig.exportCharset,
+                exportUseReplace = AppConfig.exportUseReplace,
+                enableCustomExport = AppConfig.enableCustomExport,
+                exportNoChapterName = AppConfig.exportNoChapterName,
+                exportToWebDav = AppConfig.exportToWebDav,
+                exportPictureFile = AppConfig.exportPictureFile,
+                parallelExportBook = AppConfig.parallelExportBook,
+                isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                amoledPureBlack = getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            )
+        }
+    }
+
+    private fun refreshExpressiveBooks() {
+        val mapped = latestBooks.map { book ->
+            val cachedSet = viewModel.cacheChapters[book.bookUrl]
+            val downloadModel = CacheBook.cacheBookMap[book.bookUrl]
+            CacheBookUiItem(
+                bookUrl = book.bookUrl,
+                name = book.name,
+                author = book.getRealAuthor(),
+                coverUrl = book.getDisplayCover(),
+                origin = book.origin,
+                isLocal = book.isLocal,
+                isLoadingCacheCount = cachedSet == null && !book.isLocal,
+                cachedCount = cachedSet?.size ?: 0,
+                totalChapters = book.totalChapterNum,
+                isDownloading = downloadModel != null && !downloadModel.isStop(),
+                book = book,
+            )
+        }
+        expressiveState.update {
+            it.copy(
+                books = mapped,
+                isDownloadingAny = CacheBook.isRun,
+            )
+        }
+    }
+
+    private fun targetBooksForBatch(): List<Book> {
+        if (!useExpressiveUi) return adapter.getItems()
+        val selected = expressiveState.value.selectedUrls
+        return if (selected.isEmpty()) latestBooks else latestBooks.filter { it.bookUrl in selected }
+    }
+
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.book_cache, menu)
         menu.iconItemOnLongClick(R.id.menu_download) {
             showDownloadMenu(it)
@@ -130,6 +292,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         this.menu = menu
         updateDownloadMenuState()
         upMenu()
@@ -145,6 +308,24 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 "download_after" -> startDownloadAfterCurrent()
                 "download_all" -> startDownloadAll()
             }
+        }
+    }
+
+    private fun startExpressiveDownload(fromStart: Boolean) {
+        if (!CacheBook.isRun) {
+            sureCacheBook {
+                targetBooksForBatch().forEach { book ->
+                    val startChapter = if (fromStart) 0 else book.durChapterIndex
+                    CacheBook.start(
+                        this@CacheActivity,
+                        book,
+                        startChapter,
+                        book.lastChapterIndex,
+                    )
+                }
+            }
+        } else {
+            CacheBook.stop(this@CacheActivity)
         }
     }
 
@@ -269,11 +450,19 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             ).catch {
                 AppLog.put("缓存管理界面获取书籍列表失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect { books ->
-                adapter.setItems(books)
+                latestBooks = books
+                if (useExpressiveUi) {
+                    refreshExpressiveBooks()
+                } else {
+                    adapter.setItems(books)
+                }
                 viewModel.loadCacheFiles(books)
             }
         }
     }
+
+    private fun bookAt(position: Int): Book? =
+        if (useExpressiveUi) latestBooks.getOrNull(position) else adapter.getItem(position)
 
     @SuppressLint("NotifyDataSetChanged")
     private fun initGroupData() {
@@ -283,13 +472,21 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             }.flowOn(IO).conflate().collect {
                 groupList.clear()
                 groupList.addAll(it)
-                adapter.notifyDataSetChanged()
-                upMenu()
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(groups = it) }
+                } else {
+                    adapter.notifyDataSetChanged()
+                    upMenu()
+                }
             }
         }
     }
 
     private fun notifyItemChanged(bookUrl: String) {
+        if (useExpressiveUi) {
+            refreshExpressiveBooks()
+            return
+        }
         kotlin.runCatching {
             adapter.getItems().forEachIndexed { index, book ->
                 if (bookUrl == book.bookUrl) {
@@ -301,6 +498,11 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     }
 
     private fun updateDownloadMenuState() {
+        if (useExpressiveUi) {
+            expressiveState.update { it.copy(isDownloadingAny = CacheBook.isRun) }
+            refreshExpressiveBooks()
+            return
+        }
         menu?.findItem(R.id.menu_download)?.let { item ->
             if (CacheBook.isRun) {
                 item.setTitle(R.string.stop)
@@ -377,7 +579,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 fun enableLyEtEpubFilenameIcon() {
                     lyEtEpubFilename.endIconMode = TextInputLayout.END_ICON_CUSTOM
                     lyEtEpubFilename.setEndIconOnClickListener {
-                        adapter.getItem(position)?.run {
+                        bookAt(position)?.run {
                             lyEtEpubFilename.helperText =
                                 if (verifyExportFileNameJsStr(etEpubFilename.text.toString()))
                                     "${resources.getString(R.string.result_analyzed)}: ${
@@ -465,7 +667,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 }
                 etInputScope.error = null
                 val epubSize = etEpubSize.text.toString().toIntOrNull() ?: 1
-                adapter.getItem(position)?.let { book ->
+                bookAt(position)?.let { book ->
                     startService<ExportBookService> {
                         action = IntentAction.start
                         putExtra("bookUrl", book.bookUrl)
@@ -500,8 +702,9 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             else -> "txt"
         }
         if (exportPosition == -10) {
-            if (adapter.getItems().isNotEmpty()) {
-                adapter.getItems().forEach { book ->
+            val targets = targetBooksForBatch()
+            if (targets.isNotEmpty()) {
+                targets.forEach { book ->
                     startService<ExportBookService> {
                         action = IntentAction.start
                         putExtra("bookUrl", book.bookUrl)
@@ -513,7 +716,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 toastOnUi(R.string.no_book)
             }
         } else if (exportPosition >= 0) {
-            adapter.getItem(exportPosition)?.let { book ->
+            bookAt(exportPosition)?.let { book ->
                 startService<ExportBookService> {
                     action = IntentAction.start
                     putExtra("bookUrl", book.bookUrl)
@@ -550,6 +753,7 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private fun showExportTypeConfig() {
         selector(R.string.export_type, exportTypes) { _, i ->
             AppConfig.exportType = i
+            if (useExpressiveUi) syncExpressivePreferences()
         }
     }
 

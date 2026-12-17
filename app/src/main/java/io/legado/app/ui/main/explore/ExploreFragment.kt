@@ -1,15 +1,21 @@
 package io.legado.app.ui.main.explore
 
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.view.SubMenu
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.isGone
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -21,6 +27,8 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.FragmentExploreBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.clearExploreKindsCache
+import io.legado.app.help.source.exploreKinds
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
@@ -31,6 +39,7 @@ import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.main.MainFragmentInterface
 import io.legado.app.utils.applyTint
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChange
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.transaction
@@ -39,13 +48,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val GROUP_QUERY_PREFIX = "group:"
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 internal fun exploreGroupFromQuery(query: CharSequence?): String? {
     return query?.toString()
@@ -98,8 +112,53 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var exploreFlowJob: Job? = null
     private var groupsMenu: SubMenu? = null
     private var pendingExploreScroll: Pair<Int, Int>? = null
+    private var useExpressiveUi: Boolean = false
+    private val expressiveState = MutableStateFlow(ExploreExpressiveUiState())
+    private var kindsLoadJob: Job? = null
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        syncExpressivePreferences()
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                ExploreExpressiveScreen(
+                    uiState = state,
+                    onSearchQueryChange = { query ->
+                        expressiveState.update { it.copy(searchQuery = query, selectedGroup = null) }
+                        upExploreData(buildExploreDaoQuery(query, null))
+                    },
+                    onSelectGroup = { group ->
+                        expressiveState.update { it.copy(selectedGroup = group, searchQuery = "") }
+                        upExploreData(buildExploreDaoQuery("", group))
+                    },
+                    onToggleExpandSource = ::toggleExpandSourceExpressive,
+                    onOpenExplore = ::openExplore,
+                    onRefreshSourceKinds = ::refreshSourceKindsExpressive,
+                    onTopSource = ::toTop,
+                    onEditSource = ::editSource,
+                    onSearchInSource = ::searchBook,
+                    onDeleteSource = ::deleteSource,
+                    onOpenSourceManage = { startActivity<BookSourceActivity>() },
+                )
+            }
+        }
+    }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (useExpressiveUi) {
+            initGroupData()
+            upExploreData()
+            return
+        }
         setSupportToolbar(binding.titleBar.toolbar)
         initSearchView()
         initRecyclerView()
@@ -107,7 +166,60 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         upExploreData()
     }
 
+    private fun syncExpressivePreferences() {
+        val ctx = context ?: return
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = ctx.getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                amoledPureBlack = ctx.getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            )
+        }
+    }
+
+    private fun toggleExpandSourceExpressive(source: BookSourcePart) {
+        val currentExpanded = expressiveState.value.expandedSourceUrl
+        if (currentExpanded == source.bookSourceUrl) {
+            kindsLoadJob?.cancel()
+            expressiveState.update { it.copy(expandedSourceUrl = null, loadingSourceUrl = null) }
+            return
+        }
+        expressiveState.update { it.copy(expandedSourceUrl = source.bookSourceUrl) }
+        if (expressiveState.value.loadedKinds.containsKey(source.bookSourceUrl)) {
+            return
+        }
+        loadSourceKindsExpressive(source, clearCache = false)
+    }
+
+    private fun refreshSourceKindsExpressive(source: BookSourcePart) {
+        expressiveState.update { it.copy(expandedSourceUrl = source.bookSourceUrl) }
+        loadSourceKindsExpressive(source, clearCache = true)
+    }
+
+    private fun loadSourceKindsExpressive(source: BookSourcePart, clearCache: Boolean) {
+        kindsLoadJob?.cancel()
+        expressiveState.update { it.copy(loadingSourceUrl = source.bookSourceUrl) }
+        kindsLoadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val kinds = runCatching {
+                withContext(IO) {
+                    if (clearCache) {
+                        source.clearExploreKindsCache()
+                    }
+                    source.exploreKinds()
+                }
+            }.getOrDefault(emptyList())
+            expressiveState.update { state ->
+                val updatedMap = state.loadedKinds.toMutableMap()
+                updatedMap[source.bookSourceUrl] = kinds
+                state.copy(
+                    loadingSourceUrl = if (state.loadingSourceUrl == source.bookSourceUrl) null else state.loadingSourceUrl,
+                    loadedKinds = updatedMap,
+                )
+            }
+        }
+    }
+
     override fun onCompatCreateOptionsMenu(menu: Menu) {
+        if (useExpressiveUi) return
         super.onCompatCreateOptionsMenu(menu)
         menuInflater.inflate(R.menu.main_explore, menu)
         groupsMenu = menu.findItem(R.id.menu_group)?.subMenu
@@ -173,7 +285,21 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 .collect {
                     groups.clear()
                     groups.addAll(it)
-                    upGroupsMenu(resetMissingGroup = true)
+                    if (useExpressiveUi) {
+                        val currentGroup = expressiveState.value.selectedGroup
+                        val resetGroup = currentGroup != null && currentGroup !in groups
+                        expressiveState.update { state ->
+                            state.copy(
+                                groups = it,
+                                selectedGroup = if (resetGroup) null else state.selectedGroup,
+                            )
+                        }
+                        if (resetGroup) {
+                            upExploreData(buildExploreDaoQuery(expressiveState.value.searchQuery, null))
+                        }
+                    } else {
+                        upGroupsMenu(resetMissingGroup = true)
+                    }
                     delay(500)
                 }
         }
@@ -202,8 +328,12 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             ).catch {
                 AppLog.put("发现界面更新数据出错", it)
             }.conflate().flowOn(IO).collect {
-                binding.tvEmptyMsg.isGone = it.isNotEmpty() || searchView.query.isNotEmpty()
-                adapter.setItems(it, diffItemCallBack)
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(sources = it) }
+                } else {
+                    binding.tvEmptyMsg.isGone = it.isNotEmpty() || searchView.query.isNotEmpty()
+                    adapter.setItems(it, diffItemCallBack)
+                }
                 delay(500)
             }
         }
@@ -211,19 +341,28 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
 
     override fun onResume() {
         super.onResume()
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            return
+        }
         upFastScrollerBar()
         adapter.upResumed(true)
     }
 
     override fun onPause() {
-        adapter.upResumed(false)
-        searchView.clearFocus()
-        adapter.onPause()
+        if (!useExpressiveUi) {
+            adapter.upResumed(false)
+            searchView.clearFocus()
+            adapter.onPause()
+        }
         super.onPause()
     }
 
     override fun onDestroyView() {
-        binding.fastScroller.detachRecyclerView()
+        kindsLoadJob?.cancel()
+        if (!useExpressiveUi) {
+            binding.fastScroller.detachRecyclerView()
+        }
         super.onDestroyView()
     }
 
@@ -329,6 +468,14 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
 
     fun compressExplore() {
+        if (useExpressiveUi) {
+            if (expressiveState.value.expandedSourceUrl != null) {
+                expressiveState.update { it.copy(expandedSourceUrl = null, loadingSourceUrl = null) }
+            } else {
+                expressiveState.update { it.copy(scrollToTopSignal = it.scrollToTopSignal + 1) }
+            }
+            return
+        }
         if (!adapter.compressExplore()) {
             if (AppConfig.isEInkMode) {
                 binding.rvFind.scrollToPosition(0)

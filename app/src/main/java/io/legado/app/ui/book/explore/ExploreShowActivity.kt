@@ -26,9 +26,19 @@ import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getCompatColor
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+private const val PREF_THUMB_FIRST_LEFT_HANDED = "thumbFirstLeftHanded"
+private const val PREF_THUMB_FIRST_AMOLED_BLACK = "thumbFirstAmoledBlack"
 
 /**
  * 发现列表
@@ -49,11 +59,15 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private var menuReadRecord: MenuItem? = null
     private var menuAddLoadedBooks: MenuItem? = null
     private var menuPage: MenuItem? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(ExploreShowExpressiveUiState())
+    private var latestRawBooks: List<SearchBook> = emptyList()
 
     private val isDiscoveryEntry: Boolean
         get() = intent.getBooleanExtra("showExploreCategories", false)
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         if (isDiscoveryEntry) {
             menuCategories = menu.add(Menu.NONE, R.id.menu_show_explore_categories, Menu.NONE,
                 R.string.show_explore_categories).apply {
@@ -89,24 +103,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         menuPage = menu.add(getString(R.string.menu_page, viewModel.pageLiveData.value ?: 1)).apply {
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             setOnMenuItemClickListener {
-                val page = viewModel.pageLiveData.value ?: 1
-                NumberPickerDialog(this@ExploreShowActivity)
-                    .setTitle(getString(R.string.change_page))
-                    .setMaxValue(999)
-                    .setMinValue(1)
-                    .setValue(page)
-                    .show {
-                        if (page != it) {
-                            updateTopHeader(it)
-                            oldPage = it
-                            viewModel.skipPage(it)
-                            loadMoreViewTop.stopLoad()
-                            loadMoreView.hasMore()
-                            isClearAll = true
-                            adapter.clearItems()
-                            viewModel.explore()
-                        }
-                    }
+                showPagePickerDialog()
                 true
             }
         }
@@ -114,7 +111,108 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         return true
     }
 
+    private fun showPagePickerDialog() {
+        val page = viewModel.pageLiveData.value ?: 1
+        NumberPickerDialog(this@ExploreShowActivity)
+            .setTitle(getString(R.string.change_page))
+            .setMaxValue(999)
+            .setMinValue(1)
+            .setValue(page)
+            .show {
+                if (page != it) {
+                    oldPage = it
+                    viewModel.skipPage(it)
+                    if (useExpressiveUi) {
+                        latestRawBooks = emptyList()
+                        expressiveState.update { state ->
+                            state.copy(
+                                books = emptyList(),
+                                currentPage = it,
+                                firstPage = it,
+                                isLoading = true,
+                                errorMessage = null,
+                            )
+                        }
+                    } else {
+                        updateTopHeader(it)
+                        loadMoreViewTop.stopLoad()
+                        loadMoreView.hasMore()
+                        isClearAll = true
+                        adapter.clearItems()
+                    }
+                    viewModel.explore()
+                }
+            }
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            expressiveState.update {
+                it.copy(
+                    title = intent.getStringExtra("exploreName").orEmpty(),
+                    isDiscoveryEntry = isDiscoveryEntry,
+                )
+            }
+            setContentView(
+                ComposeView(this).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        val state by expressiveState.collectAsStateWithLifecycle()
+                        ExploreShowExpressiveScreen(
+                            uiState = state,
+                            onBack = { finish() },
+                            onRefresh = {
+                                val page = viewModel.pageLiveData.value ?: 1
+                                viewModel.skipPage(page)
+                                latestRawBooks = emptyList()
+                                expressiveState.update {
+                                    it.copy(books = emptyList(), isLoading = true, errorMessage = null)
+                                }
+                                viewModel.explore()
+                            },
+                            onLoadMore = {
+                                expressiveState.update { it.copy(errorMessage = null) }
+                                viewModel.explore()
+                            },
+                            onLoadPreviousPage = {
+                                val prev = (expressiveState.value.firstPage - 1).coerceAtLeast(1)
+                                expressiveState.update { it.copy(errorMessage = null) }
+                                viewModel.explore(prev)
+                            },
+                            onClickBook = { item -> showBookInfo(item.rawBook) },
+                            onSelectCategory = { category ->
+                                if (category != viewModel.categoryData.value) {
+                                    expressiveState.update { it.copy(errorMessage = null, isLoading = true) }
+                                    viewModel.switchCategory(category)
+                                }
+                            },
+                            onOpenPagePicker = { showPagePickerDialog() },
+                            onToggleShowCategories = {
+                                AppConfig.showExploreCategories = !AppConfig.showExploreCategories
+                                syncExpressivePreferences()
+                                if (isDiscoveryEntry && AppConfig.showExploreCategories) {
+                                    viewModel.loadCategories()
+                                }
+                            },
+                            onToggleShowReadRecord = {
+                                AppConfig.showSearchReadRecord = !AppConfig.showSearchReadRecord
+                                syncExpressivePreferences()
+                                refreshExpressiveBooks(latestRawBooks)
+                            },
+                            onAddLoadedBooksToShelf = { alertAddLoadedBooksToShelf() },
+                        )
+                    }
+                }
+            )
+            observeViewModelExpressive()
+            viewModel.initData(intent, savedInstanceState)
+            if (isDiscoveryEntry) {
+                viewModel.loadCategories()
+            }
+            return
+        }
         binding.titleBar.title = intent.getStringExtra("exploreName")
         initRecyclerView()
         viewModel.booksData.observe(this) { upData(it) }
@@ -143,8 +241,83 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         }
     }
 
+    private fun observeViewModelExpressive() {
+        viewModel.booksData.observe(this) { state ->
+            latestRawBooks = state.books
+            oldPage = state.firstPage
+            val mapped = mapExploreBooks(state.books)
+            expressiveState.update {
+                it.copy(
+                    books = mapped,
+                    isLoading = state.loading,
+                    hasMore = state.hasMore,
+                    firstPage = state.firstPage,
+                    errorMessage = if (state.loading) null else it.errorMessage,
+                )
+            }
+        }
+        viewModel.categoryData.observe(this) { category ->
+            expressiveState.update {
+                it.copy(title = category.title, selectedCategory = category)
+            }
+        }
+        viewModel.categoriesData.observe(this) { kinds ->
+            val cats = kinds.map { ExploreCategory(it.title, it.url.orEmpty()) }
+            expressiveState.update { it.copy(categories = cats) }
+        }
+        viewModel.errorLiveData.observe(this) { err ->
+            if (err != null) {
+                expressiveState.update { it.copy(isLoading = false, errorMessage = err) }
+            }
+        }
+        viewModel.errorTopLiveData.observe(this) { err ->
+            if (err != null) {
+                expressiveState.update { it.copy(isLoading = false, errorMessage = err) }
+            }
+        }
+        viewModel.upAdapterLiveData.observe(this) {
+            refreshExpressiveBooks(latestRawBooks)
+        }
+        viewModel.pageLiveData.observe(this) { page ->
+            expressiveState.update { it.copy(currentPage = page) }
+        }
+        viewModel.addBooksBusy.observe(this) { busy ->
+            expressiveState.update { it.copy(addBooksBusy = busy) }
+        }
+    }
+
+    private fun syncExpressivePreferences() {
+        expressiveState.update {
+            it.copy(
+                showExploreCategories = AppConfig.showExploreCategories,
+                showReadRecord = AppConfig.showSearchReadRecord,
+                isLeftHanded = getPrefBoolean(PREF_THUMB_FIRST_LEFT_HANDED, false),
+                amoledPureBlack = getPrefBoolean(PREF_THUMB_FIRST_AMOLED_BLACK, false),
+            )
+        }
+    }
+
+    private fun refreshExpressiveBooks(rawBooks: List<SearchBook>) {
+        expressiveState.update { it.copy(books = mapExploreBooks(rawBooks)) }
+    }
+
+    private fun mapExploreBooks(rawBooks: List<SearchBook>): List<ExploreShowBookUiItem> =
+        rawBooks.map { book ->
+            mapExploreBookToUiItem(
+                book = book,
+                trimmedIntro = book.trimIntro(this),
+                isInBookshelf = isInBookshelf(book),
+                hasReadRecord = hasReadRecord(book),
+            )
+        }
+
     override fun onResume() {
         super.onResume()
+        if (useExpressiveUi) {
+            syncExpressivePreferences()
+            refreshExpressiveBooks(latestRawBooks)
+            return
+        }
         updateCategories()
         menuReadRecord?.isChecked = AppConfig.showSearchReadRecord
         viewModel.upAdapterLiveData.postValue("hasReadRecord")
