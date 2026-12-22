@@ -74,4 +74,31 @@ object MainNavigationModel {
         tabs: List<MainNavTab>,
         pageIndex: Int,
     ): Int = tabs.getOrNull(pageIndex)?.fragmentSlotId ?: SLOT_MY
+
+    fun resolveDestination(
+        tabs: List<MainNavTab>,
+        pageIndex: Int,
+    ): MainTabDestination = tabs.getOrNull(pageIndex)?.destination ?: MainTabDestination.BOOKSHELF
+
+    /**
+     * Onion-layer back navigation priority for MainActivity:
+     * 1. Let the currently active tab consume any in-page overlay/search/selection state.
+     * 2. If on a non-bookshelf tab, return to tab 0 (Bookshelf).
+     * 3. Otherwise trigger double-click exit confirmation.
+     */
+    fun resolveMainBackAction(
+        activeTabConsumedBack: Boolean,
+        currentPageIndex: Int,
+    ): MainBackAction = when {
+        activeTabConsumedBack -> MainBackAction.CONSUMED_BY_TAB
+        currentPageIndex != 0 -> MainBackAction.SWITCH_TO_BOOKSHELF
+        else -> MainBackAction.EXIT_CONFIRM
+    }
 }
+
+enum class MainBackAction {
+    CONSUMED_BY_TAB,
+    SWITCH_TO_BOOKSHELF,
+    EXIT_CONFIRM,
+}
+

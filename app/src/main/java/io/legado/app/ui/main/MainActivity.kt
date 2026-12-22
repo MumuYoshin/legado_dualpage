@@ -10,6 +10,8 @@ import android.view.MenuItem
 import android.view.ViewGroup
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.doOnLayout
 import androidx.core.view.get
 import androidx.core.view.postDelayed
@@ -52,6 +54,8 @@ import io.legado.app.ui.association.ImportHttpTtsDialog
 import io.legado.app.ui.association.ImportReplaceRuleDialog
 import io.legado.app.ui.association.ImportRssSourceDialog
 import io.legado.app.ui.association.ImportTxtTocRuleDialog
+import io.legado.app.ui.book.search.SearchActivity
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.style1.BookshelfFragment1
 import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
@@ -65,6 +69,7 @@ import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.clearClip
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getClipText
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isCreated
 import io.legado.app.utils.imeHeight
 import io.legado.app.utils.navigationBarHeight
@@ -123,35 +128,49 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private var lastPassphraseText: String? = null
     private var pendingPassphraseRead = false
     private var passphraseReadGeneration = 0
+    private val expressiveActiveDestination = mutableStateOf(MainTabDestination.BOOKSHELF)
+    private val expressiveShowDiscovery = mutableStateOf(AppConfig.showDiscovery)
+    private val expressiveShowRss = mutableStateOf(AppConfig.showRSS)
+    private val expressiveLeftHanded = mutableStateOf(false)
+    private val expressiveAmoledBlack = mutableStateOf(false)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         upBottomMenu()
         initView()
+        initExpressiveNavHub()
         upHomePage()
         upBottomBarSkin()
         onBackPressedDispatcher.addCallback(this) {
-            if (pagePosition != 0) {
-                binding.viewPagerMain.currentItem = 0
-                return@addCallback
+            val activeTabConsumed = when (pagePosition) {
+                0 -> {
+                    val consumed2 = (fragmentMap[getFragmentId(0)] as? BookshelfFragment2)?.back() == true
+                    val consumed3 = (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.handleBack() == true
+                    consumed2 || consumed3
+                }
+                else -> false
             }
-            (fragmentMap[getFragmentId(0)] as? BookshelfFragment2)?.let {
-                if (it.back()) {
+            when (
+                MainNavigationModel.resolveMainBackAction(
+                    activeTabConsumedBack = activeTabConsumed,
+                    currentPageIndex = pagePosition,
+                )
+            ) {
+                MainBackAction.CONSUMED_BY_TAB -> return@addCallback
+                MainBackAction.SWITCH_TO_BOOKSHELF -> {
+                    binding.viewPagerMain.currentItem = 0
                     return@addCallback
                 }
-            }
-            (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.let {
-                if (it.handleBack()) {
-                    return@addCallback
-                }
-            }
-            if (System.currentTimeMillis() - exitTime > EXIT_INTERVAL) {
-                toastOnUi(R.string.double_click_exit)
-                exitTime = System.currentTimeMillis()
-            } else {
-                if (BaseReadAloudService.pause) {
-                    finish()
-                } else {
-                    moveTaskToBack(true)
+                MainBackAction.EXIT_CONFIRM -> {
+                    if (System.currentTimeMillis() - exitTime > EXIT_INTERVAL) {
+                        toastOnUi(R.string.double_click_exit)
+                        exitTime = System.currentTimeMillis()
+                    } else {
+                        if (BaseReadAloudService.pause) {
+                            finish()
+                        } else {
+                            moveTaskToBack(true)
+                        }
+                    }
                 }
             }
         }
@@ -191,6 +210,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun onResume() {
         super.onResume()
+        refreshExpressivePrefs()
+        syncBookshelf3Chrome(binding.viewPagerMain.currentItem)
         if (SourceSharePassphraseImportPolicy.shouldScheduleOnResume(
                 privacyPolicyOk = LocalConfig.privacyPolicyOk
             )
@@ -507,6 +528,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             realPositions[tab.pageIndex] = tab.fragmentSlotId
         }
         bottomMenuCount = visibleTabs.size
+        expressiveShowDiscovery.value = showDiscovery
+        expressiveShowRss.value = showRss
+        expressiveActiveDestination.value = MainNavigationModel.resolveDestination(visibleTabs, pagePosition)
         adapter.notifyDataSetChanged()
         (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.syncNavigationConfig()
     }
@@ -634,11 +658,38 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
+    private fun initExpressiveNavHub() {
+        refreshExpressivePrefs()
+        binding.expressiveNavHub.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoExpressiveTheme(amoledPureBlack = expressiveAmoledBlack.value) {
+                    MainExpressiveNavBar(
+                        activeDestination = expressiveActiveDestination.value,
+                        showDiscoveryTab = expressiveShowDiscovery.value,
+                        showRssTab = expressiveShowRss.value,
+                        isLeftHanded = expressiveLeftHanded.value,
+                        onSelectTab = { destination -> switchToMainTab(destination) },
+                        onSearchClick = { SearchActivity.start(this@MainActivity, null) },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun refreshExpressivePrefs() {
+        expressiveLeftHanded.value = getPrefBoolean("thumbFirstLeftHanded", false)
+        expressiveAmoledBlack.value = getPrefBoolean("thumbFirstAmoledBlack", false)
+    }
+
     private fun syncBookshelf3Chrome(position: Int) {
-        val isThumbFirstBookshelf = AppConfig.isThumbFirstBookshelf && position == 0
-        binding.viewPagerMain.swipeEnabled = !isThumbFirstBookshelf
+        val isExpressiveMode = AppConfig.isThumbFirstBookshelf
+        expressiveActiveDestination.value = MainNavigationModel.resolveDestination(visibleTabs, position)
+        binding.viewPagerMain.swipeEnabled = !isExpressiveMode
         binding.bottomNavigationView.visibility =
-            if (isThumbFirstBookshelf) android.view.View.GONE else android.view.View.VISIBLE
+            if (isExpressiveMode) android.view.View.GONE else android.view.View.VISIBLE
+        binding.expressiveNavHub.visibility =
+            if (isExpressiveMode && position != 0) android.view.View.VISIBLE else android.view.View.GONE
     }
 
     private fun getFragmentId(position: Int): Int {

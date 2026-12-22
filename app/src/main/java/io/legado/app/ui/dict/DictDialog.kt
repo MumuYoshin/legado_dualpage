@@ -1,12 +1,20 @@
 package io.legado.app.ui.dict
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.method.LinkMovementMethod
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.textclassifier.TextClassifier
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.text.HtmlCompat
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
@@ -17,10 +25,15 @@ import io.legado.app.data.entities.DictRule
 import io.legado.app.databinding.DialogDictBinding
 import io.legado.app.help.GlideImageGetter
 import io.legado.app.help.TextViewTagHandler
+import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.utils.dpToPx
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.utils.setHtml
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.setMarkdown
@@ -64,19 +77,90 @@ class DictDialog() : BaseDialogFragment(R.layout.dialog_dict) {
         )
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(DictExpressiveState())
+    private var expressiveRules: List<DictRule> = emptyList()
+
     override fun onStart() {
         super.onStart()
-        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (useExpressiveUi) {
+            setLayout(1f, ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog?.window?.setDimAmount(0f)
+            dialog?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        } else {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        val isFromReader = activity is ReadBookActivity
+        useExpressiveUi = if (isFromReader) {
+            AppConfig.isComposeReaderOverlayEnabled
+        } else {
+            AppConfig.isThumbFirstBookshelf
+        }
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                DictExpressiveSheet(
+                    state = state,
+                    useEyeCareTheme = isFromReader,
+                    isDarkTheme = AppConfig.isNightTheme,
+                    onSelectTab = { index -> queryExpressiveTab(index) },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
+    }
+
+    private fun queryExpressiveTab(index: Int) {
+        val rule = expressiveRules.getOrNull(index) ?: return
+        val targetWord = word ?: return
+        expressiveState.update { it.copy(selectedTabIndex = index, isLoading = true) }
+        viewModel.dict(rule, targetWord) { raw ->
+            val plain = HtmlCompat.fromHtml(raw, HtmlCompat.FROM_HTML_MODE_LEGACY).toString().trim()
+            expressiveState.update { it.copy(isLoading = false, contentText = plain) }
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.tvDict.movementMethod = LinkMovementMethod()
         word = arguments?.getString("word")
         if (word.isNullOrEmpty()) {
             toastOnUi(R.string.cannot_empty)
             dismiss()
             return
         }
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    word = word.orEmpty(),
+                    amoledPureBlack = requireContext().getPrefBoolean("thumbFirstAmoledBlack", false),
+                    isLoading = true,
+                )
+            }
+            viewModel.initData { rules ->
+                expressiveRules = rules
+                expressiveState.update {
+                    it.copy(
+                        tabNames = rules.map { r -> r.name },
+                        isLoading = rules.isNotEmpty(),
+                    )
+                }
+                if (rules.isNotEmpty()) {
+                    queryExpressiveTab(0)
+                }
+            }
+            return
+        }
+        binding.tvDict.movementMethod = LinkMovementMethod()
         binding.tabLayout.setBackgroundColor(backgroundColor)
         binding.tabLayout.setSelectedTabIndicatorColor(accentColor)
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {

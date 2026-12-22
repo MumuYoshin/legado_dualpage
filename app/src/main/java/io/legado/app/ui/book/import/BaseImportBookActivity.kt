@@ -1,8 +1,12 @@
 package io.legado.app.ui.book.import
 
 import android.os.Bundle
+import android.view.View
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppPattern
@@ -14,13 +18,17 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -30,6 +38,8 @@ abstract class BaseImportBookActivity<VM : ViewModel> :
     final override val binding by viewBinding(ActivityImportBookBinding::inflate)
 
     private var localBookTreeSelectListener: ((Boolean) -> Unit)? = null
+    protected val expressiveImportState = MutableStateFlow(ImportBookExpressiveState())
+    protected var useExpressiveImportUi = false
     protected val searchView: SearchView by lazy {
         binding.titleBar.findViewById(R.id.search_view)
     }
@@ -43,7 +53,50 @@ abstract class BaseImportBookActivity<VM : ViewModel> :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useExpressiveImportUi = AppConfig.isThumbFirstBookshelf
         initSearchView()
+        if (useExpressiveImportUi) {
+            setupExpressiveImportBar()
+        }
+    }
+
+    protected fun updateExpressivePath(path: String) {
+        expressiveImportState.update { it.copy(currentPath = path) }
+    }
+
+    private fun setupExpressiveImportBar() {
+        binding.titleBar.visibility = View.GONE
+        binding.layTop.visibility = View.GONE
+        expressiveImportState.update {
+            it.copy(
+                currentPath = binding.tvPath.text?.toString().orEmpty(),
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveImportBar.visibility = View.VISIBLE
+        binding.expressiveImportBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveImportState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    ImportBookExpressiveBar(
+                        state = state.copy(
+                            currentPath = binding.tvPath.text?.toString().orEmpty().ifBlank { state.currentPath },
+                        ),
+                        onBack = { finish() },
+                        onGoUp = { binding.tvGoBack.performClick() },
+                        onToggleSearch = {
+                            expressiveImportState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveImportState.update { it.copy(searchQuery = q) }
+                            onSearchTextChange(q)
+                        },
+                    )
+                }
+            }
+        }
     }
 
     /**

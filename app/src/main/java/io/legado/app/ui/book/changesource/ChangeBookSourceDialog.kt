@@ -1,6 +1,9 @@
 package io.legado.app.ui.book.changesource
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -9,15 +12,22 @@ import android.widget.ImageButton
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Lifecycle.State.RESUMED
 import androidx.lifecycle.Lifecycle.State.STARTED
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStateAtLeast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.AppLog
@@ -83,15 +93,113 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
             val origin = it.data?.getStringExtra("origin") ?: return@registerForActivityResult
             viewModel.startSearch(origin)
         }
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(ChangeBookSourceExpressiveState())
+    private var expressiveRawBooks: List<SearchBook> = emptyList()
+
     override fun onStart() {
         super.onStart()
         setLayout(1f, ViewGroup.LayoutParams.MATCH_PARENT)
+        if (useExpressiveUi) {
+            dialog?.window?.setDimAmount(0f)
+            dialog?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        val isFromReader = activity is ReadBookActivity
+        useExpressiveUi = if (isFromReader) {
+            AppConfig.isComposeReaderOverlayEnabled
+        } else {
+            AppConfig.isThumbFirstBookshelf
+        }
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                ChangeBookSourceExpressiveSheet(
+                    state = state,
+                    useEyeCareTheme = isFromReader,
+                    isDarkTheme = AppConfig.isNightTheme,
+                    onQueryChange = { q ->
+                        expressiveState.update { it.copy(query = q) }
+                        viewModel.screen(q)
+                    },
+                    onSelectGroup = { group ->
+                        expressiveState.update { it.copy(selectedGroup = group) }
+                        viewModel.screen(group.takeIf { it.isNotEmpty() }?.let { "group:$it" } ?: "")
+                    },
+                    onSelectCandidate = { candidate ->
+                        expressiveRawBooks.firstOrNull {
+                            "${it.origin}:${it.bookUrl}" == candidate.id
+                        }?.let { searchBook ->
+                            changeTo(searchBook)
+                        }
+                    },
+                    onToggleSearch = {
+                        if (expressiveState.value.isSearching) {
+                            viewModel.stopSearch()
+                        } else {
+                            viewModel.startSearch()
+                        }
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         autoScrollCurrentSource = true
-        binding.toolBar.setBackgroundColor(primaryColor)
         viewModel.initData(arguments, callBack?.oldBook, activity is ReadBookActivity)
+        if (useExpressiveUi) {
+            val currentOrigin = callBack?.oldBook?.origin
+            expressiveState.update {
+                it.copy(
+                    bookName = viewModel.name,
+                    author = viewModel.author,
+                    isLeftHanded = requireContext().getPrefBoolean("thumbFirstLeftHanded", false),
+                    amoledPureBlack = requireContext().getPrefBoolean("thumbFirstAmoledBlack", false),
+                )
+            }
+            viewModel.searchStateData.observe(viewLifecycleOwner) { searching ->
+                expressiveState.update { it.copy(isSearching = searching) }
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(STARTED) {
+                    viewModel.searchDataFlow.conflate().collect { books ->
+                        expressiveRawBooks = books
+                        val mapped = books.map { b ->
+                            ChangeSourceCandidate(
+                                id = "${b.origin}:${b.bookUrl}",
+                                origin = b.origin,
+                                originName = b.originName,
+                                latestChapterTitle = b.latestChapterTitle.orEmpty(),
+                                respondTimeMs = b.respondTime.toLong(),
+                                isCurrentSource = b.origin == currentOrigin,
+                            )
+                        }
+                        expressiveState.update { it.copy(candidates = mapped) }
+                    }
+                }
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(STARTED) {
+                    appDb.bookSourceDao.flowEnabledGroups().conflate().collect { list ->
+                        expressiveState.update { it.copy(groups = list) }
+                    }
+                }
+            }
+            return
+        }
+        binding.toolBar.setBackgroundColor(primaryColor)
         showTitle()
         initMenu()
         initRecyclerView()
@@ -102,9 +210,11 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     }
 
     override fun onDestroyView() {
-        adapterDataObserver?.let(adapter::unregisterAdapterDataObserver)
-        adapterDataObserver = null
-        binding.recyclerView.adapter = null
+        if (!useExpressiveUi) {
+            adapterDataObserver?.let(adapter::unregisterAdapterDataObserver)
+            adapterDataObserver = null
+            binding.recyclerView.adapter = null
+        }
         searchFinishDialog?.dismiss()
         searchFinishDialog = null
         typeMismatchDialog?.dismiss()

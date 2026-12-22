@@ -5,13 +5,21 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.SubMenu
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
@@ -120,12 +128,56 @@ class ReplaceRuleActivity : VMBaseActivity<ActivityReplaceRuleBinding, ReplaceRu
         }
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(ReplaceRuleExpressiveState())
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         initRecyclerView()
         initSearchView()
         initSelectActionView()
+        if (useExpressiveUi) {
+            setupExpressiveReplaceBar()
+        }
         observeReplaceRuleData()
         observeGroupData()
+    }
+
+    private fun setupExpressiveReplaceBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveReplaceBar.visibility = View.VISIBLE
+        binding.expressiveReplaceBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    ReplaceRuleExpressiveBar(
+                        state = state,
+                        onBack = { finish() },
+                        onToggleSearch = {
+                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveState.update { it.copy(searchQuery = q) }
+                            observeReplaceRuleData(expressiveState.value.buildQueryKey())
+                        },
+                        onSelectGroup = { group ->
+                            expressiveState.update { it.copy(selectedGroup = group) }
+                            observeReplaceRuleData(expressiveState.value.buildQueryKey())
+                        },
+                        onAddRule = {
+                            editActivity.launch(ReplaceEditActivity.startIntent(this@ReplaceRuleActivity))
+                        },
+                    )
+                }
+            }
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -246,6 +298,7 @@ class ReplaceRuleActivity : VMBaseActivity<ActivityReplaceRuleBinding, ReplaceRu
             appDb.replaceRuleDao.flowGroups().collect {
                 groups.clear()
                 groups.addAll(it)
+                expressiveState.update { state -> state.copy(groups = it) }
                 upGroupMenu()
             }
         }

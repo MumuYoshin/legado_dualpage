@@ -3,12 +3,21 @@ package io.legado.app.ui.highlight
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import androidx.activity.viewModels
 import androidx.appcompat.widget.PopupMenu
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.isGone
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
@@ -76,10 +85,46 @@ class HighlightRuleActivity :
     private var allRules: List<HighlightRule> = emptyList()
     private var activeGroup: String? = null
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(HighlightRuleExpressiveState())
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         initRecyclerView()
         initSelectActionView()
+        if (useExpressiveUi) {
+            setupExpressiveHighlightBar()
+        }
         observeData()
+    }
+
+    private fun setupExpressiveHighlightBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveHighlightBar.visibility = View.VISIBLE
+        binding.expressiveHighlightBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    HighlightRuleExpressiveBar(
+                        state = state.copy(
+                            activeGroup = activeGroup,
+                            ruleCount = allRules.size,
+                        ),
+                        onBack = { finish() },
+                        onAddRule = {
+                            showDialogFragment(HighlightRuleEditDialog.create(pattern = ""))
+                        },
+                    )
+                }
+            }
+        }
     }
 
     private fun initRecyclerView() {

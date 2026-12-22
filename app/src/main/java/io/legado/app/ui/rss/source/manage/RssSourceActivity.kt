@@ -5,11 +5,20 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.SubMenu
+import android.view.View
 import androidx.activity.viewModels
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
@@ -104,12 +113,50 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
         }
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(RssSourceExpressiveState())
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         initRecyclerView()
         initSearchView()
         initGroupFlow()
         upSourceFlow()
         initSelectActionBar()
+        if (useExpressiveUi) {
+            setupExpressiveRssSourceBar()
+        }
+    }
+
+    private fun setupExpressiveRssSourceBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveRssSourceBar.visibility = View.VISIBLE
+        binding.expressiveRssSourceBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    RssSourceExpressiveBar(
+                        state = state,
+                        onBack = { finish() },
+                        onToggleSearch = {
+                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveState.update { it.copy(searchQuery = q) }
+                            upSourceFlow(q)
+                        },
+                        onAddSource = { startActivity<RssSourceEditActivity>() },
+                    )
+                }
+            }
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {

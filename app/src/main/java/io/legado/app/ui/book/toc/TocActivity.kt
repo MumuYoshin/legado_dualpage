@@ -7,8 +7,11 @@ import android.view.Menu
 import android.view.MenuItem
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentPagerAdapter
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.material.tabs.TabLayout
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -22,14 +25,19 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.read.compose.ReaderEyeCareTheme
 import io.legado.app.ui.book.toc.rule.TxtTocRuleDialog
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.gone
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.visible
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 目录
@@ -43,6 +51,8 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
     private lateinit var tabLayout: TabLayout
     private var menu: Menu? = null
     private var searchView: SearchView? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(TocExpressiveState())
     private val waitDialog by lazy { WaitDialog(this) }
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -54,6 +64,7 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         tabLayout = binding.titleBar.findViewById(R.id.tab_layout)
         tabLayout.isTabIndicatorFullWidth = false
         tabLayout.setSelectedTabIndicatorColor(accentColor)
@@ -61,6 +72,7 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
         tabLayout.setupWithViewPager(binding.viewPager)
         tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
+                expressiveState.update { it.copy(selectedTab = tab.position) }
                 startSearch(tab.position, viewModel.searchKey)
             }
 
@@ -69,11 +81,71 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
         tabLayout.tabGravity = TabLayout.GRAVITY_CENTER
-        viewModel.bookData.observe(this) {
-            menu?.setGroupVisible(R.id.menu_group_text, it.isLocalTxt)
+        viewModel.bookData.observe(this) { book ->
+            menu?.setGroupVisible(R.id.menu_group_text, book.isLocalTxt)
+            val reversed = if (book.isEpub || book.isPdf) book.getReverseToc() else book.getReverseTocDisplay()
+            expressiveState.update {
+                it.copy(
+                    isLocalTxt = book.isLocalTxt,
+                    isReversed = reversed,
+                )
+            }
         }
-        intent.getStringExtra("bookUrl")?.let {
+        val bookUrl = intent.getStringExtra("bookUrl")
+        if (useExpressiveUi) {
+            setupExpressiveTocBar(useEyeCareTheme = bookUrl != null && ReadBook.book?.bookUrl == bookUrl)
+        }
+        bookUrl?.let {
             viewModel.initBook(it)
+        }
+    }
+
+    private fun setupExpressiveTocBar(useEyeCareTheme: Boolean) {
+        binding.titleBar.gone()
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveTocBar.visible()
+        binding.expressiveTocBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                val content: @androidx.compose.runtime.Composable () -> Unit = {
+                    TocExpressiveBar(
+                        state = state,
+                        onBack = { finish() },
+                        onSelectTab = { index ->
+                            binding.viewPager.currentItem = index
+                            expressiveState.update { it.copy(selectedTab = index) }
+                        },
+                        onToggleSearch = {
+                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveState.update { it.copy(searchQuery = q) }
+                            viewModel.searchKey = q
+                            startSearch(state.selectedTab, q)
+                        },
+                        onToggleReverse = {
+                            viewModel.reverseToc { book ->
+                                val reversed = if (book.isEpub || book.isPdf) book.getReverseToc() else book.getReverseTocDisplay()
+                                expressiveState.update { it.copy(isReversed = reversed) }
+                            }
+                        },
+                        onOpenTxtTocRule = {
+                            showDialogFragment(TxtTocRuleDialog(viewModel.bookData.value?.tocUrl))
+                        },
+                    )
+                }
+                if (useEyeCareTheme) {
+                    ReaderEyeCareTheme(darkTheme = AppConfig.isNightTheme, content = content)
+                } else {
+                    LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack, content = content)
+                }
+            }
         }
     }
 

@@ -1,14 +1,25 @@
 package io.legado.app.ui.main.rss
 
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.view.SubMenu
 import android.view.View
+import android.view.ViewGroup
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseFragment
 import io.legado.app.constant.AppLog
@@ -70,8 +81,52 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private var rssFlowJob: Job? = null
     private val groups = linkedSetOf<String>()
     private var groupsMenu: SubMenu? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(RssExpressiveState())
+    private var expressiveRawSources: List<RssSource> = emptyList()
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    RssExpressiveScreen(
+                        state = state,
+                        onOpenSource = { url ->
+                            expressiveRawSources.firstOrNull { it.sourceUrl == url }?.let(::openRss)
+                        },
+                        onOpenRuleSub = { startActivity<RuleSubActivity>() },
+                        onOpenFavorites = { startActivity<RssFavoritesActivity>() },
+                        onOpenSourceManage = { startActivity<RssSourceActivity>() },
+                        onSelectGroup = { group ->
+                            expressiveState.update { it.copy(selectedGroup = group) }
+                        },
+                    )
+                }
+            }
+        }
+    }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (useExpressiveUi) {
+            expressiveState.update {
+                it.copy(
+                    amoledPureBlack = requireContext().getPrefBoolean("thumbFirstAmoledBlack", false),
+                )
+            }
+            initGroupData()
+            upRssFlowJob()
+            return
+        }
         setSupportToolbar(binding.titleBar.toolbar)
         initSearchView()
         initRecyclerView()
@@ -80,6 +135,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu) {
+        if (useExpressiveUi) return
         menuInflater.inflate(R.menu.main_rss, menu)
         groupsMenu = menu.findItem(R.id.menu_group)?.subMenu
         upGroupsMenu()
@@ -99,7 +155,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
 
     override fun onPause() {
         super.onPause()
-        searchView.clearFocus()
+        if (!useExpressiveUi) {
+            searchView.clearFocus()
+        }
     }
 
     private fun upGroupsMenu() = groupsMenu?.transaction { subMenu ->
@@ -151,6 +209,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             ).conflate().collect {
                 groups.clear()
                 groups.addAll(it)
+                expressiveState.update { state -> state.copy(groups = it) }
                 upGroupsMenu()
             }
         }
@@ -174,7 +233,22 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             ).catch {
                 AppLog.put("订阅界面更新数据出错", it)
             }.flowOn(IO).collect {
-                adapter.setItems(it)
+                if (useExpressiveUi) {
+                    expressiveRawSources = it
+                    expressiveState.update { state ->
+                        state.copy(
+                            items = it.map { src ->
+                                RssSourceUiItem(
+                                    sourceUrl = src.sourceUrl,
+                                    sourceName = src.sourceName,
+                                    sourceGroup = src.sourceGroup.orEmpty(),
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    adapter.setItems(it)
+                }
             }
         }
     }

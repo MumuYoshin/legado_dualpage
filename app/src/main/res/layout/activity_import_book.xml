@@ -64,7 +64,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        app:layout_constraintBottom_toTopOf="@id/select_action_bar"
+        app:layout_constraintBottom_toTopOf="@id/expressive_import_bar"
         app:layout_constraintTop_toBottomOf="@id/refresh_progress_bar">
 
         <io.legado.app.ui.widget.recycler.scroller.FastScrollRecyclerView
@@ -85,6 +85,13 @@
             tools:text="TextView" />
 
     </FrameLayout>
+
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/expressive_import_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/select_action_bar" />
 
     <io.legado.app.ui.widget.SelectActionBar
         android:id="@+id/select_action_bar"
