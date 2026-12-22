@@ -102,8 +102,16 @@ class ReadAloudControls(
         binding.ivPauseAloud.contentDescription = context.getString(
             if (BaseReadAloudService.pause) R.string.resume else R.string.pause,
         )
-        val background = context.bottomBackground
-        val foreground = context.getPrimaryTextColor(ColorUtils.isColorLight(background))
+        val background = if (AppConfig.isComposeReaderOverlayEnabled) {
+            if (AppConfig.isNightTheme) 0xFF26282B.toInt() else 0xFFECE4D6.toInt()
+        } else {
+            context.bottomBackground
+        }
+        val foreground = if (AppConfig.isComposeReaderOverlayEnabled) {
+            if (AppConfig.isNightTheme) 0xFFD6D2CC.toInt() else 0xFF2B2621.toInt()
+        } else {
+            context.getPrimaryTextColor(ColorUtils.isColorLight(background))
+        }
         val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
         (bar.background.mutate() as GradientDrawable).apply {
             setColor(ColorUtils.withAlpha(background, opacity))

@@ -133,6 +133,16 @@ class SearchMenu @JvmOverloads constructor(
         }
     }
 
+    val searchResultCount: Int
+        get() = searchResultList.size
+
+    val currentResultIndex: Int
+        get() = currentSearchResultIndex
+
+    fun navigateByDelta(delta: Int) {
+        navigateSearchResult(delta)
+    }
+
     private fun navigateSearchResult(delta: Int) {
         if (!hasSearchResult) return
         updateSearchResultIndex(currentSearchResultIndex + delta)

@@ -20,13 +20,37 @@ class PageKeyDialog(context: Context) : Dialog(context) {
 
     override fun onStart() {
         super.onStart()
-        setLayout(0.9f, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
+            window?.apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setDimAmount(0f)
+                setGravity(android.view.Gravity.BOTTOM)
+            }
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        } else {
+            setLayout(0.9f, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     init {
         setContentView(binding.root)
         binding.run {
-            contentView.setBackgroundColor(context.backgroundColor)
+            if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
+                val isDark = io.legado.app.help.config.AppConfig.isNightTheme
+                val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
+                val fg = if (isDark) 0xFFD6D2CC.toInt() else 0xFF2B2621.toInt()
+                val density = context.resources.displayMetrics.density
+                contentView.background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(bg)
+                    cornerRadius = 24f * density
+                }
+                etPrev.setTextColor(fg)
+                etNext.setTextColor(fg)
+                tvReset.setTextColor(fg)
+                tvOk.setTextColor(fg)
+            } else {
+                contentView.setBackgroundColor(context.backgroundColor)
+            }
             etPrev.setText(context.getPrefString(PreferKey.prevKeys))
             etNext.setText(context.getPrefString(PreferKey.nextKeys))
             tvReset.onClick {

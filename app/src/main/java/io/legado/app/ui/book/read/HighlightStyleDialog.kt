@@ -43,19 +43,77 @@ class HighlightStyleDialog : BottomSheetDialogFragment(),
     private val binding get() = _binding!!
     private val styleHost get() = resolveStyleHost(parentFragment, activity)
     private val rows = arrayListOf<ItemHighlightChannelBinding>()
+    private var useExpressiveUi = false
+    private val expressiveChannels = androidx.compose.runtime.mutableStateOf<List<io.legado.app.ui.book.read.compose.HighlightChannelRowUi>>(emptyList())
+    private val expressiveFontLabel = androidx.compose.runtime.mutableStateOf("")
+
+    override fun onStart() {
+        super.onStart()
+        if (useExpressiveUi) {
+            dialog?.window?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setDimAmount(0f)
+            }
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        _binding = DialogHighlightStyleBinding.inflate(inflater, container, false)
-        return binding.root
+        useExpressiveUi = io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled
+        if (!useExpressiveUi) {
+            _binding = DialogHighlightStyleBinding.inflate(inflater, container, false)
+            return binding.root
+        }
+        val presetColors = HighlightStyles.presets.map { it.previewColor() }
+        return androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                io.legado.app.ui.book.read.compose.HighlightStyleExpressiveSheet(
+                    isDarkTheme = io.legado.app.help.config.AppConfig.isNightTheme,
+                    presetColors = presetColors,
+                    channels = expressiveChannels.value,
+                    fontLabel = expressiveFontLabel.value,
+                    onSelectPreset = { index ->
+                        HighlightStyles.presets.getOrNull(index)?.let { apply(it) }
+                    },
+                    onToggleChannel = { idx, enabled ->
+                        channels.getOrNull(idx)?.let { ch ->
+                            apply(ch.toggle(currentStyle(), enabled))
+                        }
+                    },
+                    onPickChannelColor = { idx ->
+                        channels.getOrNull(idx)?.let { ch ->
+                            if (ch.dialogId != NO_COLOR) {
+                                val initial = ch.color(currentStyle()).takeIf { it != 0 } ?: DEFAULT_SWATCH_COLOR
+                                styleHost?.pickHighlightColor(ch.dialogId, initial, ch.withAlpha)
+                            }
+                        }
+                    },
+                    onCycleChannelExtra = { idx ->
+                        channels.getOrNull(idx)?.changeExtra?.let { changer ->
+                            apply(changer(currentStyle()))
+                        }
+                    },
+                    onPickFont = {
+                        showDialogFragment<FontSelectDialog>()
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         if (styleHost == null) {
             dismiss()
+            return
+        }
+        if (useExpressiveUi) {
+            refresh()
             return
         }
         buildPresets()
@@ -318,8 +376,33 @@ class HighlightStyleDialog : BottomSheetDialogFragment(),
     }
 
     fun refresh() {
-        if (_binding == null || rows.size != channels.size) return
         val style = currentStyle()
+        if (useExpressiveUi) {
+            if (!isAdded) return
+            expressiveChannels.value = channels.mapIndexed { index, channel ->
+                val enabled = channel.isEnabled(style)
+                val color = channel.color(style).takeIf { it != 0 } ?: DEFAULT_SWATCH_COLOR
+                io.legado.app.ui.book.read.compose.HighlightChannelRowUi(
+                    id = index,
+                    label = getString(channel.labelRes),
+                    enabled = enabled,
+                    hasColorPicker = channel.dialogId != NO_COLOR,
+                    colorArgb = color,
+                    extraLabel = channel.extra?.invoke(style),
+                )
+            }
+            val fontPath = style.resolvedFontPath
+            expressiveFontLabel.value = if (fontPath.isEmpty()) {
+                getString(R.string.default_font)
+            } else {
+                Uri.decode(fontPath)
+                    .substringAfterLast('/')
+                    .substringAfterLast('\\')
+                    .ifBlank { fontPath }
+            }
+            return
+        }
+        if (_binding == null || rows.size != channels.size) return
         channels.forEachIndexed { index, channel ->
             val row = rows[index]
             val enabled = channel.isEnabled(style)

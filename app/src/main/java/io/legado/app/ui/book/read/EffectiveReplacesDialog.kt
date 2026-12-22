@@ -53,13 +53,76 @@ class EffectiveReplacesDialog() : BaseDialogFragment(R.layout.dialog_recycler_vi
             }
         }
 
+    private var useExpressiveUi = false
+    private val expressiveItems = androidx.compose.runtime.mutableStateOf<List<io.legado.app.ui.book.read.compose.EffectiveReplaceItemUi>>(emptyList())
+
     override fun onStart() {
         super.onStart()
-        setLayout(0.9f, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (useExpressiveUi) {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog?.window?.apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setDimAmount(0f)
+            }
+        } else {
+            setLayout(0.9f, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: android.view.LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = AppConfig.isComposeReaderOverlayEnabled
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        val effectiveReplaceRules = if (sourceReplacement) {
+            appDb.replaceRuleDao.findByIds(*arguments!!.getLongArray("sourceRuleIds")!!)
+        } else ReadBook.curTextChapter?.effectiveReplaceRules ?: emptyList()
+        val initial = buildList {
+            effectiveReplaceRules.forEach { rule ->
+                add(io.legado.app.ui.book.read.compose.EffectiveReplaceItemUi(id = rule.id, name = rule.name))
+            }
+            if (!sourceReplacement && AppConfig.chineseConverterType > 0) {
+                add(io.legado.app.ui.book.read.compose.EffectiveReplaceItemUi(id = 0L, name = chineseConvert.name, isChineseConvert = true))
+            }
+        }
+        expressiveItems.value = initial
+        return androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                io.legado.app.ui.book.read.compose.EffectiveReplacesExpressiveSheet(
+                    isDarkTheme = AppConfig.isNightTheme,
+                    items = expressiveItems.value,
+                    onEditItem = { item ->
+                        if (item.isChineseConvert) {
+                            showChineseConvertAlert()
+                        } else {
+                            editActivity.launch(ReplaceEditActivity.startIntent(requireContext(), item.id))
+                        }
+                    },
+                    onDisableItem = { item ->
+                        isEdit = true
+                        expressiveItems.value = expressiveItems.value.filterNot {
+                            it.id == item.id && it.isChineseConvert == item.isChineseConvert
+                        }
+                        if (item.isChineseConvert) {
+                            AppConfig.chineseConverterType = 0
+                        } else {
+                            appDb.replaceRuleDao.enable(item.id, false)
+                        }
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         isEdit = savedInstanceState?.getBoolean("isEdit") == true
+        if (useExpressiveUi) return
         binding.run {
             toolBar.setBackgroundColor(primaryColor)
             toolBar.setTitle(R.string.effective_replaces)

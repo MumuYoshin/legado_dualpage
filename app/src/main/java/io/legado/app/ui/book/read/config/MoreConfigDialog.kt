@@ -39,13 +39,20 @@ class MoreConfigDialog : BasePrefDialogFragment() {
         super.onStart()
         dialog?.window?.run {
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setBackgroundDrawableResource(R.color.background)
             decorView.setPadding(0, 0, 0, 0)
             val attr = attributes
             attr.dimAmount = 0.0f
             attr.gravity = Gravity.BOTTOM
             attributes = attr
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 360.dpToPx())
+            if (AppConfig.isComposeReaderOverlayEnabled) {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                val maxWidthPx = 560.dpToPx()
+                val screenWidth = resources.displayMetrics.widthPixels
+                setLayout(minOf(screenWidth - 24.dpToPx(), maxWidthPx), 420.dpToPx())
+            } else {
+                setBackgroundDrawableResource(R.color.background)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, 360.dpToPx())
+            }
         }
     }
 
@@ -56,7 +63,19 @@ class MoreConfigDialog : BasePrefDialogFragment() {
     ): View {
         (activity as ReadBookActivity).bottomDialog++
         val view = LinearLayout(context)
-        view.setBackgroundColor(requireContext().bottomBackground)
+        view.orientation = LinearLayout.VERTICAL
+        if (AppConfig.isComposeReaderOverlayEnabled) {
+            val isDark = AppConfig.isNightTheme
+            val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
+            val radius = 24f * resources.displayMetrics.density
+            view.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(bg)
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }
+            view.setPadding(0, 8.dpToPx(), 0, 0)
+        } else {
+            view.setBackgroundColor(requireContext().bottomBackground)
+        }
         view.id = R.id.tag1
         container?.addView(view)
         return view

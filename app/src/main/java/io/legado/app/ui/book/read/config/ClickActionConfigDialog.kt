@@ -42,10 +42,16 @@ class ClickActionConfigDialog : BaseDialogFragment(R.layout.dialog_click_action_
         )
     }
 
+    private var useExpressiveUi = false
+    private val expressiveZoneLabels = androidx.compose.runtime.mutableStateOf<List<String>>(emptyList())
+
     override fun onStart() {
         super.onStart()
         dialog?.window?.run {
             setBackgroundDrawableResource(R.color.transparent)
+            if (useExpressiveUi) {
+                setDimAmount(0f)
+            }
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
     }
@@ -55,8 +61,57 @@ class ClickActionConfigDialog : BaseDialogFragment(R.layout.dialog_click_action_
         (activity as ReadBookActivity).bottomDialog--
     }
 
+    override fun onCreateView(
+        inflater: android.view.LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = AppConfig.isComposeReaderOverlayEnabled
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        refreshExpressiveZones()
+        val zonePrefKeys = listOf(
+            PreferKey.clickActionTL, PreferKey.clickActionTC, PreferKey.clickActionTR,
+            PreferKey.clickActionML, PreferKey.clickActionMC, PreferKey.clickActionMR,
+            PreferKey.clickActionBL, PreferKey.clickActionBC, PreferKey.clickActionBR,
+        )
+        return androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                io.legado.app.ui.book.read.compose.ClickActionExpressiveOverlay(
+                    isDarkTheme = AppConfig.isNightTheme,
+                    zoneLabels = expressiveZoneLabels.value,
+                    onZoneClick = { index ->
+                        val prefKey = zonePrefKeys.getOrNull(index) ?: return@ClickActionExpressiveOverlay
+                        selectAction { action ->
+                            putPrefInt(prefKey, action)
+                            refreshExpressiveZones()
+                        }
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
+    }
+
+    private fun refreshExpressiveZones() {
+        expressiveZoneLabels.value = listOf(
+            actions[AppConfig.clickActionTL].orEmpty(),
+            actions[AppConfig.clickActionTC].orEmpty(),
+            actions[AppConfig.clickActionTR].orEmpty(),
+            actions[AppConfig.clickActionML].orEmpty(),
+            actions[AppConfig.clickActionMC].orEmpty(),
+            actions[AppConfig.clickActionMR].orEmpty(),
+            actions[AppConfig.clickActionBL].orEmpty(),
+            actions[AppConfig.clickActionBC].orEmpty(),
+            actions[AppConfig.clickActionBR].orEmpty(),
+        )
+    }
+
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         (activity as ReadBookActivity).bottomDialog++
+        if (useExpressiveUi) return
         view.setBackgroundColor(getCompatColor(R.color.translucent))
         binding.rootView.applyNavigationBarPadding(withInitialPadding = true)
         initData()

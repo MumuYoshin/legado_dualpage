@@ -40,10 +40,33 @@ class TipConfigDialog : BaseDialogFragment(R.layout.dialog_tip_config),
 
     override fun onStart() {
         super.onStart()
-        setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
+            dialog?.window?.run {
+                clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                attributes = attributes.apply {
+                    dimAmount = 0f
+                    gravity = android.view.Gravity.BOTTOM
+                }
+            }
+            val maxWidthPx = 560.dpToPx()
+            val screenWidth = resources.displayMetrics.widthPixels
+            setLayout(minOf(screenWidth - 24.dpToPx(), maxWidthPx), ViewGroup.LayoutParams.WRAP_CONTENT)
+        } else {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
+            val isDark = io.legado.app.help.config.AppConfig.isNightTheme
+            val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
+            val radius = 24f * resources.displayMetrics.density
+            view.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(bg)
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }
+        }
         initView()
         initEvent()
         observeEvent<String>(EventBus.TIP_COLOR) {

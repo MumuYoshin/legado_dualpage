@@ -100,7 +100,9 @@ import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.read.ReaderInputController.Key
 import io.legado.app.ui.book.read.ReaderProgressCoordinator.BackupJob
 import io.legado.app.ui.book.read.ReaderProgressCoordinator.SyncAction
+import io.legado.app.ui.book.read.compose.ReaderOverlayCallbacks
 import io.legado.app.ui.book.read.compose.ReaderOverlayController
+import io.legado.app.ui.book.read.compose.ReaderSearchHudUiState
 import io.legado.app.ui.book.read.config.AutoReadDialog
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.REVIEW_ICON_COLOR
@@ -108,14 +110,19 @@ import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_ACCEN
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.TEXT_COLOR
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.UNDERLINE_COLOR
 import io.legado.app.ui.book.read.config.MoreConfigDialog
+import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudDialog
 import io.legado.app.ui.book.read.config.ReaderMenuConfigDialog
 import io.legado.app.ui.book.read.config.ReadStyleDialog
+import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.read.config.TextSelectMenuConfigDialog
+import io.legado.app.ui.book.read.config.TipConfigDialog
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TITLE_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TITLE_NUMBER_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_DIVIDER_COLOR
+import io.legado.app.ui.font.FontSelectDialog
+import io.legado.app.ui.widget.dialog.SleepTimerDialog
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
@@ -1869,12 +1876,19 @@ class ReadBookActivity : BaseReadBookActivity(),
             chapter = ReadBook.durChapterIndex,
         )
         binding.readMenu.setSeekPage(progress)
+        if (readerOverlayControllerDelegate.isInitialized()) {
+            readerOverlayController.refreshHudState()
+        }
     }
 
     /**
      * 显示菜单
      */
     override fun showMenuBar() {
+        if (AppConfig.isComposeReaderOverlayEnabled) {
+            readerOverlayController.openHud()
+            return
+        }
         binding.readMenu.runMenuIn()
     }
 
@@ -1999,12 +2013,27 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
+    override fun isComposeOverlayVisible(): Boolean =
+        readerOverlayControllerDelegate.isInitialized() && readerOverlayController.isOverlayOpen
+
     override fun showActionMenu() {
         when {
             BaseReadAloudService.isRun -> showReadAloudDialog()
-            isAutoPage -> showDialogFragment<AutoReadDialog>()
-            isShowingSearchResult -> binding.searchMenu.runMenuIn()
-            else -> binding.readMenu.runMenuIn()
+            isAutoPage -> {
+                if (AppConfig.isComposeReaderOverlayEnabled) {
+                    readerOverlayController.openAutoRead()
+                } else {
+                    showDialogFragment<AutoReadDialog>()
+                }
+            }
+            isShowingSearchResult -> {
+                if (AppConfig.isComposeReaderOverlayEnabled) {
+                    readerOverlayController.openSearchHud()
+                } else {
+                    binding.searchMenu.runMenuIn()
+                }
+            }
+            else -> showMenuBar()
         }
     }
 
@@ -2012,6 +2041,10 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示朗读菜单
      */
     override fun showReadAloudDialog() {
+        if (AppConfig.isComposeReaderOverlayEnabled) {
+            readerOverlayController.openReadAloud()
+            return
+        }
         showDialogFragment<ReadAloudDialog>()
     }
 
@@ -2036,6 +2069,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.readView.autoPager.stop()
             binding.readMenu.setAutoPage(false)
             dismissDialogFragment<AutoReadDialog>()
+            if (readerOverlayControllerDelegate.isInitialized()) {
+                readerOverlayController.dismissAutoReadIfOpen()
+            }
             upScreenTimeOut()
         }
     }
@@ -2064,24 +2100,161 @@ class ReadBookActivity : BaseReadBookActivity(),
         replaceActivity.launch(Intent(this, ReplaceRuleActivity::class.java))
     }
 
+    private fun handleReaderOverflowKey(key: String) {
+        when (key) {
+            ReaderMenuItem.Bookmark.key -> addBookmark()
+            ReaderMenuItem.HighlightRule.key -> startActivity<HighlightRuleActivity>()
+            ReaderMenuItem.EditContent.key -> ContentEditDialog.newInstance()?.let {
+                showDialogFragment(it)
+            }
+            ReaderMenuItem.PageAnim.key -> showPageAnimConfig {
+                binding.readView.upPageAnim()
+                ReadBook.loadContent(false)
+            }
+            ReaderMenuItem.GetProgress.key -> ReadBook.book?.let {
+                viewModel.syncBookProgress(it) { progress -> sureSyncProgress(progress) }
+            }
+            ReaderMenuItem.CoverProgress.key -> ReadBook.book?.let {
+                ReadBook.uploadProgress(true) { toastOnUi(R.string.upload_book_success) }
+            }
+            ReaderMenuItem.ReverseContent.key -> ReadBook.book?.let {
+                viewModel.reverseContent(it)
+            }
+            ReaderMenuItem.SimulatedReading.key -> showSimulatedReading()
+            ReaderMenuItem.Replace.key -> changeReplaceRuleState()
+            ReaderMenuItem.SameTitleRemoved.key -> viewModel.reverseRemoveSameTitle()
+            ReaderMenuItem.ReSegment.key -> ReadBook.book?.let {
+                it.setReSegment(!it.getReSegment())
+                ReadBook.loadContent(false)
+            }
+            ReaderMenuItem.DelRubyTag.key -> ReadBook.book?.let {
+                if (it.getDelTag(Book.rubyTag)) it.removeDelTag(Book.rubyTag)
+                else it.addDelTag(Book.rubyTag)
+                refreshContentAll(it)
+            }
+            ReaderMenuItem.DelHTag.key -> ReadBook.book?.let {
+                if (it.getDelTag(Book.hTag)) it.removeDelTag(Book.hTag)
+                else it.addDelTag(Book.hTag)
+                refreshContentAll(it)
+            }
+            ReaderMenuItem.ReimportSource.key -> viewModel.prepareSourceReimport()
+            ReaderMenuItem.UpdateToc.key -> ReadBook.book?.let {
+                if (it.isEpub) {
+                    BookHelp.clearCache(it)
+                    EpubFile.clear()
+                }
+                if (it.isMobi) {
+                    MobiFile.clear()
+                }
+                loadChapterList(it)
+            }
+            ReaderMenuItem.EffectiveReplaces.key -> showDialogFragment<EffectiveReplacesDialog>()
+            ReaderMenuItem.Log.key -> showDialogFragment<AppLogDialog>()
+            ReaderMenuItem.Help.key -> showHelp()
+        }
+    }
+
     private val readerOverlayControllerDelegate = lazy {
         ReaderOverlayController(
             composeView = binding.readerOverlayCompose,
             lifecycleScope = lifecycleScope,
-            onUpdatePageAnim = { upRecorder -> upPageAnim(upRecorder) },
-            onHideReadMenuHud = {
-                if (menuLayoutIsVisible) {
-                    binding.readMenu.runMenuOut()
+            callbacks = object : ReaderOverlayCallbacks {
+                override fun onOverlayVisibilityChanged(visible: Boolean) {
+                    if (visible) onMenuShow() else onMenuHide()
+                    upSystemUiVisibility()
                 }
-            },
-            onOpenLegacyStyleDialog = {
-                showDialogFragment<ReadStyleDialog>()
-            },
-            onOpenLegacyToc = {
-                ReadBook.book?.let { tocActivity.launch(it.bookUrl) }
-            },
-            onJumpToChapter = { chapterIndex ->
-                viewModel.openChapter(chapterIndex)
+
+                override fun onUpdatePageAnim(upRecorder: Boolean) = upPageAnim(upRecorder)
+
+                override fun onHideLegacyReadMenuHud() {
+                    if (binding.readMenu.isVisible) {
+                        binding.readMenu.runMenuOut()
+                    }
+                }
+
+                override fun onBackFromHud() {
+                    finish()
+                }
+
+                override fun onOpenBookInfo() = openBookInfoActivity()
+                override fun onChangeSource() = showBookChangeSource()
+                override fun onOpenSearch(searchWord: String?) = openSearchActivity(searchWord)
+                override fun onToggleAutoPage() = autoPage()
+                override fun onOpenReplaceRule() = openReplaceRule()
+                override fun onSetScreenBrightness(value: Float) =
+                    binding.readMenu.setScreenBrightness(value)
+
+                override fun onUpdateBrightnessState() = binding.readMenu.upBrightnessState()
+                override fun onSkipToChapter(index: Int) = skipToChapter(index)
+                override fun onClickReadAloud() = this@ReadBookActivity.onClickReadAloud()
+                override fun onOpenMoreSettings() = showMoreSetting()
+                override fun onOpenBookMemo() = showBookMemo()
+                override fun onOverflowAction(key: String) = handleReaderOverflowKey(key)
+                override fun onCustomizeMenu() = showDialogFragment(ReaderMenuConfigDialog())
+                override fun onOpenFontSelect() = showDialogFragment<FontSelectDialog>()
+                override fun onOpenBgTextConfig() = showBgTextConfig()
+                override fun onOpenTipConfig() = showDialogFragment<TipConfigDialog>()
+                override fun onOpenLegacyStyleDialog() = showDialogFragment<ReadStyleDialog>()
+                override fun onOpenLegacyToc() {
+                    ReadBook.book?.let { tocActivity.launch(it.bookUrl) }
+                }
+
+                override fun onJumpToChapter(chapterIndex: Int) {
+                    viewModel.openChapter(chapterIndex)
+                }
+
+                override fun onNavigateSearchDelta(delta: Int) {
+                    binding.searchMenu.navigateByDelta(delta)
+                }
+
+                override fun onExitSearchMenu() = exitSearchMenu()
+
+                override fun onOpenSleepTimerDialog() {
+                    showDialogFragment(
+                        SleepTimerDialog.newInstance(
+                            BaseReadAloudService.timeMinute,
+                            BaseReadAloudService.chapterToStop,
+                        ),
+                    )
+                }
+
+                override fun onOpenSpeakEngineDialog() {
+                    showDialogFragment<SpeakEngineDialog>()
+                }
+
+                override fun onOpenReadAloudConfigDialog() {
+                    showDialogFragment<ReadAloudConfigDialog>()
+                }
+
+                override fun onToBackstage() {
+                    finish()
+                }
+
+                override fun onOpenPageAnimConfig() {
+                    showPageAnimConfig {
+                        upPageAnim()
+                        ReadBook.loadContent(false)
+                    }
+                }
+
+                override fun onAutoPageStop() = autoPageStop()
+                override fun isAutoPageActive(): Boolean = isAutoPage
+
+                override fun getSearchHudSnapshot(): ReaderSearchHudUiState =
+                    ReaderSearchHudUiState(
+                        currentIndex = binding.searchMenu.currentResultIndex,
+                        totalResults = binding.searchMenu.searchResultCount,
+                        chapterTitle = ReadBook.curTextChapter?.title.orEmpty(),
+                        query = binding.searchMenu.selectedSearchResult?.query.orEmpty(),
+                    )
+
+                override fun getSpeakEngineDisplayName(): String {
+                    val engine = AppConfig.ttsEngine
+                    if (engine.isNullOrBlank()) return getString(R.string.system_tts)
+                    return engine.toLongOrNull()?.let { id ->
+                        appDb.httpTTSDao.getName(id)
+                    } ?: engine
+                }
             },
         )
     }

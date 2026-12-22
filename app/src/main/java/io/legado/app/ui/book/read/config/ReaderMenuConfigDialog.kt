@@ -34,12 +34,98 @@ class ReaderMenuConfigDialog : BaseDialogFragment(R.layout.dialog_recycler_view)
     private val adapter by lazy { MenuAdapter(requireContext()) }
     private lateinit var itemTouchHelper: ItemTouchHelper
 
+    private var useExpressiveUi = false
+    private val expressiveItems = androidx.compose.runtime.mutableStateOf<List<io.legado.app.ui.book.read.compose.ReaderMenuConfigItemUi>>(emptyList())
+
     override fun onStart() {
         super.onStart()
-        setLayout(0.9f, 0.9f)
+        if (useExpressiveUi) {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog?.window?.apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setDimAmount(0f)
+            }
+        } else {
+            setLayout(0.9f, 0.9f)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: android.view.LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? {
+        useExpressiveUi = io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled
+        if (!useExpressiveUi) {
+            return super.onCreateView(inflater, container, savedInstanceState)
+        }
+        reloadExpressiveItems()
+        return androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                io.legado.app.ui.book.read.compose.ReaderMenuConfigExpressiveSheet(
+                    isDarkTheme = io.legado.app.help.config.AppConfig.isNightTheme,
+                    items = expressiveItems.value,
+                    onTogglePrimary = { key, primary ->
+                        val updated = expressiveItems.value.map {
+                            if (it.key == key) it.copy(isPrimary = primary) else it
+                        }
+                        persistExpressiveOrder(updated)
+                    },
+                    onMoveUp = { idx ->
+                        val list = expressiveItems.value.toMutableList()
+                        if (idx > 0 && idx < list.size && list[idx - 1].isPrimary == list[idx].isPrimary) {
+                            java.util.Collections.swap(list, idx, idx - 1)
+                            persistExpressiveOrder(list)
+                        }
+                    },
+                    onMoveDown = { idx ->
+                        val list = expressiveItems.value.toMutableList()
+                        if (idx >= 0 && idx < list.lastIndex && list[idx + 1].isPrimary == list[idx].isPrimary) {
+                            java.util.Collections.swap(list, idx, idx + 1)
+                            persistExpressiveOrder(list)
+                        }
+                    },
+                    onSelectAll = {
+                        persistExpressiveOrder(expressiveItems.value.map { it.copy(isPrimary = true) })
+                    },
+                    onSelectNone = {
+                        persistExpressiveOrder(expressiveItems.value.map { it.copy(isPrimary = false) })
+                    },
+                    onReset = {
+                        saveReaderMenuConfig(requireContext(), ReaderMenuConfig.default())
+                        reloadExpressiveItems()
+                    },
+                    onDismiss = { dismissAllowingStateLoss() },
+                )
+            }
+        }
+    }
+
+    private fun reloadExpressiveItems() {
+        val config = loadReaderMenuConfig(requireContext()).normalized()
+        val primaryKeys = config.primary.toHashSet()
+        val orderedKeys = config.primary + config.more
+        expressiveItems.value = orderedKeys.mapNotNull { key ->
+            ReaderMenuItem.byKey[key]?.let { item ->
+                io.legado.app.ui.book.read.compose.ReaderMenuConfigItemUi(
+                    key = item.key,
+                    title = getString(item.titleRes),
+                    isPrimary = key in primaryKeys,
+                )
+            }
+        }
+    }
+
+    private fun persistExpressiveOrder(list: List<io.legado.app.ui.book.read.compose.ReaderMenuConfigItemUi>) {
+        val primary = list.filter { it.isPrimary }.map { it.key }
+        val more = list.filterNot { it.isPrimary }.map { it.key }
+        saveReaderMenuConfig(requireContext(), ReaderMenuConfig(primary = primary, more = more))
+        reloadExpressiveItems()
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        if (useExpressiveUi) return
         binding.toolBar.setBackgroundColor(primaryColor)
         binding.toolBar.setTitle(R.string.reader_menu_config)
         binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
