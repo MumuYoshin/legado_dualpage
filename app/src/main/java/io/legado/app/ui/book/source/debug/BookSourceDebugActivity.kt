@@ -6,8 +6,12 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -20,15 +24,19 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.transparentNavBar
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.applyNavigationBarPadding
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.launch
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import splitties.views.onClick
 import splitties.views.onLongClick
@@ -48,31 +56,135 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
             startSearch(it)
         }
     }
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(BookSourceDebugExpressiveState())
+    private val rawDebugLogs = ArrayList<String>()
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         binding.help.setBackgroundColor(
             if (transparentNavBar && !AppConfig.isEInkMode) Color.TRANSPARENT else backgroundColor
         )
         initRecyclerView()
         initSearchView()
+        if (useExpressiveUi) {
+            setupExpressiveDebugBar()
+        }
         viewModel.init(intent.getStringExtra("key")) {
             initHelpView()
         }
         viewModel.observe { state, msg ->
             lifecycleScope.launch {
-                adapter.addItem(msg)
+                rawDebugLogs.add(msg)
+                if (useExpressiveUi) {
+                    val filter = expressiveState.value.logFilter
+                    val keyword = expressiveState.value.logFilterQuery
+                    if (BookSourceDebugExpressiveReducer.filterLogs(listOf(msg), filter, keyword).isNotEmpty()) {
+                        adapter.addItem(msg)
+                    }
+                } else {
+                    adapter.addItem(msg)
+                }
                 if (state == -1 || state == 1000) {
                     loading = false
                     binding.rotateLoading.gone()
+                    if (useExpressiveUi) {
+                        expressiveState.update { it.copy(isLoading = false) }
+                    }
                 }
             }
         }
     }
 
+    private fun setupExpressiveDebugBar() {
+        binding.titleBar.visibility = View.GONE
+        binding.help.visibility = View.GONE
+        binding.recyclerView.visibility = View.VISIBLE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        onBackPressedDispatcher.addCallback(this) {
+            val current = expressiveState.value
+            val next = BookSourceDebugExpressiveReducer.dismissTopLayer(current)
+            if (next != current) {
+                expressiveState.value = next
+                reapplyLogFilter()
+            } else {
+                finish()
+            }
+        }
+        val actions = BookSourceDebugExpressiveActions(
+            onBack = { onBackPressedDispatcher.onBackPressed() },
+            onQueryChange = { q -> expressiveState.update { it.copy(query = q) } },
+            onRunDebug = { key ->
+                expressiveState.update {
+                    it.copy(query = key, isHtmlSheetOpen = false)
+                }
+                startSearch(key)
+            },
+            onSelectFilter = { filter ->
+                expressiveState.update { it.copy(logFilter = filter) }
+                reapplyLogFilter()
+            },
+            onToggleFilterBar = {
+                expressiveState.update {
+                    it.copy(isFilterBarOpen = !it.isFilterBarOpen, isHtmlSheetOpen = false)
+                }
+            },
+            onToggleHtmlSheet = {
+                expressiveState.update {
+                    it.copy(isHtmlSheetOpen = !it.isHtmlSheetOpen, isFilterBarOpen = false)
+                }
+            },
+            onScanQr = { qrCodeResult.launch() },
+            onShowSearchSrc = { showDialogFragment(TextDialog("html", viewModel.searchSrc)) },
+            onShowBookSrc = { showDialogFragment(TextDialog("html", viewModel.bookSrc)) },
+            onShowTocSrc = { showDialogFragment(TextDialog("html", viewModel.tocSrc)) },
+            onShowContentSrc = { showDialogFragment(TextDialog("html", viewModel.contentSrc)) },
+            onRefreshExplore = {
+                lifecycleScope.launch {
+                    viewModel.bookSource?.clearExploreKindsCache()
+                    rawDebugLogs.clear()
+                    adapter.clearItems()
+                    initExploreKinds()
+                }
+            },
+            onShowHelp = { showHelp("debugHelp") },
+        )
+        binding.expressiveSourceDebugBar.visibility = View.VISIBLE
+        binding.expressiveSourceDebugBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    BookSourceDebugExpressiveBar(
+                        state = state,
+                        actions = actions,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun reapplyLogFilter() {
+        val state = expressiveState.value
+        val filtered = BookSourceDebugExpressiveReducer.filterLogs(
+            rawDebugLogs,
+            state.logFilter,
+            state.logFilterQuery,
+        )
+        adapter.setItems(filtered)
+    }
+
     private fun initRecyclerView() {
         binding.recyclerView.setEdgeEffectColor(primaryColor)
         binding.recyclerView.adapter = adapter
-        binding.recyclerView.applyNavigationBarPadding()
+        if (!useExpressiveUi) {
+            binding.recyclerView.applyNavigationBarPadding()
+        }
         binding.rotateLoading.loadingColor = accentColor
     }
 
@@ -93,9 +205,9 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
             }
         })
         searchView.setOnQueryTextFocusChangeListener { _, hasFocus ->
-            openOrCloseHelp(hasFocus)
+            if (!useExpressiveUi) openOrCloseHelp(hasFocus)
         }
-        openOrCloseHelp(true)
+        if (!useExpressiveUi) openOrCloseHelp(true)
     }
 
     @SuppressLint("SetTextI18n")
@@ -103,6 +215,9 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
         viewModel.bookSource?.ruleSearch?.checkKeyWord?.let {
             if (it.isNotBlank()) {
                 binding.textMy.text = it
+                if (useExpressiveUi) {
+                    expressiveState.update { state -> state.copy(quickCheckWord = it) }
+                }
             }
         }
         binding.textMy.onClick {
@@ -137,7 +252,11 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
                 !it.url.isNullOrBlank()
             }
             exploreKinds?.firstOrNull()?.let {
-                binding.textFx.text = "${it.title}::${it.url}"
+                val formatted = "${it.title}::${it.url}"
+                binding.textFx.text = formatted
+                if (useExpressiveUi && !it.title.startsWith("ERROR:")) {
+                    expressiveState.update { state -> state.copy(quickExploreUrl = formatted) }
+                }
                 if (it.title.startsWith("ERROR:")) {
                     adapter.addItem("获取发现出错\n${it.url}")
                     openOrCloseHelp(false)
@@ -175,6 +294,12 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
      * 打开关闭历史界面
      */
     private fun openOrCloseHelp(open: Boolean) {
+        if (useExpressiveUi) {
+            binding.help.visibility = View.GONE
+            binding.recyclerView.visibility = View.VISIBLE
+            binding.rotateLoading.gone()
+            return
+        }
         if (open) {
             binding.help.visibility = View.VISIBLE
             binding.recyclerView.visibility = View.GONE
@@ -187,13 +312,21 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
 
     private fun startSearch(key: String) {
         openOrCloseHelp(false)
+        rawDebugLogs.clear()
         adapter.clearItems()
         viewModel.startDebug(key, {
             loading = true
-            if (binding.help.visibility != View.VISIBLE) binding.rotateLoading.visible()
+            if (useExpressiveUi) {
+                expressiveState.update { it.copy(isLoading = true) }
+            } else if (binding.help.visibility != View.VISIBLE) {
+                binding.rotateLoading.visible()
+            }
         }, { error ->
             loading = false
             binding.rotateLoading.gone()
+            if (useExpressiveUi) {
+                expressiveState.update { it.copy(isLoading = false) }
+            }
             toastOnUi(error.localizedMessage ?: "调试失败")
         })
     }

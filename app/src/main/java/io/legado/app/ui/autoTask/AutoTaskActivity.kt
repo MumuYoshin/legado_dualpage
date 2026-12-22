@@ -3,10 +3,15 @@ package io.legado.app.ui.autoTask
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
+import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.isVisible
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import io.legado.app.R
@@ -17,8 +22,13 @@ import io.legado.app.databinding.ActivityAutoTaskBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.SourceSharePassphrase
+import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.sourceSharePassphraseButton
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.model.AutoTask
@@ -82,7 +92,11 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
         }
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(AutoTaskExpressiveState())
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         binding.recyclerView.adapter = adapter
         binding.recyclerView.addItemDecoration(VerticalDivider(this))
@@ -99,6 +113,9 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
         binding.selectActionBar.inflateMenu(R.menu.auto_task_sel)
         binding.selectActionBar.setCallBack(this)
         binding.selectActionBar.setOnMenuItemClickListener(this)
+        if (useExpressiveUi) {
+            setupExpressiveAutoTaskBar()
+        }
         upCountView()
         lifecycleScope.launch {
             withContext(Dispatchers.IO) { AutoTask.all() }
@@ -109,6 +126,124 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
                     adapter.retainExistingSelections(rules)
                     updateTaskList()
                 }
+        }
+    }
+
+    private fun setupExpressiveAutoTaskBar() {
+        binding.titleBar.visibility = View.GONE
+        binding.selectActionBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        onBackPressedDispatcher.addCallback(this) {
+            val cur = expressiveState.value
+            when {
+                cur.hasActiveOverlay -> expressiveState.update { it.copy(activeOverlay = AutoTaskOverlaySlot.NONE) }
+                cur.isSearchExpanded -> expressiveState.update { it.copy(isSearchExpanded = false) }
+                cur.searchQuery.isNotEmpty() -> {
+                    expressiveState.update { it.copy(searchQuery = "") }
+                    searchView.setQuery("", false)
+                    updateTaskList()
+                }
+                else -> finish()
+            }
+        }
+        binding.expressiveAutoTaskBar.visibility = View.VISIBLE
+        binding.expressiveAutoTaskBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    AutoTaskExpressiveBar(
+                        state = state,
+                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                        onToggleSearch = {
+                            expressiveState.update {
+                                it.copy(
+                                    isSearchExpanded = !it.isSearchExpanded,
+                                    activeOverlay = AutoTaskOverlaySlot.NONE,
+                                )
+                            }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveState.update { it.copy(searchQuery = q) }
+                            searchView.setQuery(q, false)
+                            updateTaskList()
+                        },
+                        onToggleOverlay = { slot ->
+                            expressiveState.update {
+                                it.copy(
+                                    isSearchExpanded = false,
+                                    activeOverlay = if (it.activeOverlay == slot) AutoTaskOverlaySlot.NONE else slot,
+                                )
+                            }
+                        },
+                        onDismissOverlay = {
+                            expressiveState.update { it.copy(activeOverlay = AutoTaskOverlaySlot.NONE) }
+                        },
+                        onFabClick = {
+                            if (adapter.selectionCount > 0) {
+                                expressiveState.update {
+                                    it.copy(
+                                        isSearchExpanded = false,
+                                        activeOverlay = if (it.activeOverlay == AutoTaskOverlaySlot.BATCH_ACTIONS) {
+                                            AutoTaskOverlaySlot.NONE
+                                        } else {
+                                            AutoTaskOverlaySlot.BATCH_ACTIONS
+                                        },
+                                    )
+                                }
+                            } else {
+                                startActivity<AutoTaskEditActivity>()
+                            }
+                        },
+                        onImportLocal = {
+                            importDoc.launch {
+                                mode = HandleFileContract.FILE
+                                allowExtensions = arrayOf("txt", "json")
+                            }
+                        },
+                        onImportOnline = { showImportDialog() },
+                        onExportAll = {
+                            lifecycleScope.launch {
+                                val json = withContext(Dispatchers.IO) { AutoTask.exportJson() }
+                                exportDoc.launch {
+                                    mode = HandleFileContract.EXPORT
+                                    fileData = HandleFileContract.FileData(
+                                        "exportAutoTask.json",
+                                        json,
+                                        "application/json",
+                                    )
+                                }
+                            }
+                        },
+                        onShowHelp = { showHelp("autoTaskHelp") },
+                        onSelectAll = { adapter.selectAll() },
+                        onRevertSelection = { adapter.revertSelection() },
+                        onEnableSelected = { updateSelectionEnabled(true) },
+                        onDisableSelected = { updateSelectionEnabled(false) },
+                        onBatchCron = { showBatchCronDialog() },
+                        onExportSelected = {
+                            val rules = adapter.selection
+                            lifecycleScope.launch {
+                                val json = withContext(Dispatchers.IO) { AutoTask.exportJson(rules) }
+                                exportDoc.launch {
+                                    mode = HandleFileContract.EXPORT
+                                    fileData = HandleFileContract.FileData(
+                                        "exportAutoTaskSelection.json",
+                                        json,
+                                        "application/json",
+                                    )
+                                }
+                            }
+                        },
+                        onDeleteSelected = { deleteSelection() },
+                    )
+                }
+            }
         }
     }
 
@@ -301,6 +436,20 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
 
     override fun upCountView() {
         binding.selectActionBar.upCountView(adapter.selectionCount, adapter.itemCount)
+        if (useExpressiveUi) {
+            val selected = adapter.selectionCount
+            expressiveState.update { state ->
+                state.copy(
+                    selectedCount = selected,
+                    totalCount = adapter.itemCount,
+                    activeOverlay = if (selected == 0 && state.activeOverlay == AutoTaskOverlaySlot.BATCH_ACTIONS) {
+                        AutoTaskOverlaySlot.NONE
+                    } else {
+                        state.activeOverlay
+                    },
+                )
+            }
+        }
     }
 
     override fun selectAll(selectAll: Boolean) {

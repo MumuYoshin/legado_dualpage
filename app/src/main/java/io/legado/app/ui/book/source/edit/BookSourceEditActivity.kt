@@ -13,9 +13,16 @@ import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookSourceType
@@ -141,7 +148,11 @@ class BookSourceEditActivity :
         outState.putInt(STATE_PENDING_EDIT_TAB, pendingEditTabPosition)
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(BookSourceEditExpressiveState())
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         redirectJsSourceUrl?.let { sourceUrl ->
             if (savedInstanceState == null) {
                 jsSourceEdit.launch {
@@ -150,9 +161,14 @@ class BookSourceEditActivity :
             }
             return
         }
-        onBackPressedDispatcher.addCallback(this) { finish() }
+        onBackPressedDispatcher.addCallback(this) {
+            if (!handleExpressiveBack()) finish()
+        }
         softKeyboardTool.attachToWindow(window)
         initView()
+        if (useExpressiveUi) {
+            setupExpressiveSourceEditBar()
+        }
         viewModel.initData(intent) {
             viewModel.bookSource?.takeIf { it.isJsSource() }?.let { source ->
                 jsSourceEdit.launch {
@@ -161,7 +177,93 @@ class BookSourceEditActivity :
                 return@initData
             }
             upSourceView(viewModel.bookSource)
+            if (useExpressiveUi) {
+                expressiveState.update {
+                    it.copy(
+                        sourceTitle = viewModel.bookSource?.bookSourceName.orEmpty(),
+                        hasLogin = viewModel.bookSource?.hasLogin() == true,
+                    )
+                }
+            }
         }
+    }
+
+    private fun setupExpressiveSourceEditBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        val actions = BookSourceEditExpressiveActions(
+            onBack = { onBackPressedDispatcher.onBackPressed() },
+            onSave = { saveSource { finish() } },
+            onDebug = {
+                saveSource { source ->
+                    startActivity<BookSourceDebugActivity> {
+                        putExtra("key", source.bookSourceUrl)
+                    }
+                }
+            },
+            onFullscreenEdit = { onFullEditClicked() },
+            onInsertToken = { token -> sendText(token) },
+            onToggleMoreSheet = {
+                expressiveState.update {
+                    it.copy(
+                        hasLogin = getSource().hasLogin(),
+                        isMoreSheetOpen = !it.isMoreSheetOpen,
+                    )
+                }
+            },
+            onCopySource = { sendToClip(GSON.toJson(getSource())) },
+            onPasteSource = { viewModel.pasteSource { upSourceView(it) } },
+            onShareStr = { share(GSON.toJson(getSource())) },
+            onShareQr = {
+                shareWithQr(
+                    GSON.toJson(getSource()),
+                    getString(R.string.share_book_source),
+                    ErrorCorrectionLevel.L,
+                )
+            },
+            onImportQr = { qrCodeResult.launch() },
+            onClearCookie = { viewModel.clearCookie(getSource().bookSourceUrl) },
+            onSetVariable = { setSourceVariable() },
+            onLogin = {
+                saveSource { source ->
+                    startActivity<SourceLoginActivity> {
+                        putExtra("type", "bookSource")
+                        putExtra("key", source.bookSourceUrl)
+                    }
+                }
+            },
+            onSearch = {
+                saveSource { source ->
+                    SearchActivity.start(this, source)
+                }
+            },
+            onShowLog = { showDialogFragment<AppLogDialog>() },
+            onShowHelp = { showHelp("ruleHelp") },
+        )
+        binding.expressiveSourceEditBar.visibility = View.VISIBLE
+        binding.expressiveSourceEditBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    BookSourceEditExpressiveBar(
+                        state = state,
+                        actions = actions,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleExpressiveBack(): Boolean {
+        if (!useExpressiveUi || !expressiveState.value.isMoreSheetOpen) return false
+        expressiveState.update { it.copy(isMoreSheetOpen = false) }
+        return true
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {

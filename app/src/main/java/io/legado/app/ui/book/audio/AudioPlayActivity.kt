@@ -11,9 +11,18 @@ import android.view.View
 import android.widget.SeekBar
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
+import androidx.core.view.isGone
+import androidx.core.view.isVisible
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookType
@@ -98,6 +107,8 @@ class AudioPlayActivity :
     private var oldLyric: String? = null
     private var menuCustomBtn: MenuItem? = null
     private var pendingAudioCacheAction: (() -> Unit)? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(AudioPlayExpressiveState())
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let {
@@ -140,24 +151,241 @@ class AudioPlayActivity :
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        onBackPressedDispatcher.addCallback(this) { finish() }
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        onBackPressedDispatcher.addCallback(this) {
+            if (!handleExpressiveBack()) finish()
+        }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name
+            if (useExpressiveUi) {
+                expressiveState.update {
+                    it.copy(
+                        bookTitle = name.orEmpty(),
+                        sourceName = AudioPlay.bookSource?.bookSourceName.orEmpty(),
+                        hasLogin = AudioPlay.bookSource?.hasLogin() == true,
+                    )
+                }
+            }
             val lyric = AudioPlay.durChapter?.getVariable("lyric")?.takeIf { it.isNotBlank() }
             upLyric(lyric ?: AudioPlay.durLyric)
         }
         viewModel.coverData.observe(this) {
             upCover(it)
+            if (useExpressiveUi) {
+                expressiveState.update { state ->
+                    state.copy(
+                        coverUrl = it,
+                        coverSourceOrigin = AudioPlay.book?.getCoverSourceOrigin(),
+                    )
+                }
+            }
         }
-        viewModel.customBtnListData.observe(this) { menuCustomBtn?.isVisible = it }
+        viewModel.customBtnListData.observe(this) {
+            menuCustomBtn?.isVisible = it
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(hasCustomButton = it) }
+            }
+        }
         viewModel.initData(
             intent = intent,
             success = ::initListener,
             error = ::finishAfterInitError,
         )
         initView()
+        if (useExpressiveUi) {
+            setupExpressiveAudioPlayer()
+        }
+    }
+
+    private fun setupExpressiveAudioPlayer() {
+        binding.titleBar.isGone = true
+        binding.tvTimer.isGone = true
+        binding.tvSpeed.isGone = true
+        binding.ivCover.isGone = true
+        binding.lyricViewX.isGone = true
+        binding.tvSubTitle.isGone = true
+        binding.tvChapterIndex.isGone = true
+        binding.llPlayerProgress.isGone = true
+        binding.llPlayMenu.isGone = true
+        binding.vwBg.isGone = true
+        expressiveState.update {
+            it.copy(
+                bookTitle = AudioPlay.book?.name.orEmpty(),
+                chapterTitle = AudioPlay.durChapter?.title.orEmpty(),
+                sourceName = AudioPlay.bookSource?.bookSourceName.orEmpty(),
+                coverUrl = AudioPlay.book?.getDisplayCover(),
+                coverSourceOrigin = AudioPlay.book?.getCoverSourceOrigin(),
+                chapterIndex = AudioPlay.durChapterIndex,
+                chapterCount = AudioPlay.simulatedChapterSize,
+                isPlaying = AudioPlay.status == Status.PLAY,
+                playSpeed = AudioPlayService.playSpeed,
+                playMode = playMode,
+                timerMinutes = AudioPlayService.timeMinute,
+                chapterToStop = AudioPlayService.chapterToStop,
+                canAdjustSpeed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M,
+                hasLogin = AudioPlay.bookSource?.hasLogin() == true,
+                hasCustomButton = viewModel.customBtnListData.value == true,
+                wakeLockEnabled = AppConfig.audioPlayUseWakeLock,
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        val actions = AudioPlayExpressiveActions(
+            onBack = { finish() },
+            onTogglePlayPause = { playButton() },
+            onStopPlay = { AudioPlay.stop() },
+            onSkipPrevious = { AudioPlay.prev() },
+            onSkipNext = { AudioPlay.next() },
+            onSeekTo = { AudioPlay.adjustProgress(it) },
+            onCyclePlayMode = { AudioPlay.changePlayMode() },
+            onToggleOverlay = { slot ->
+                if (slot == AudioPlayerOverlaySlot.CHAPTERS) {
+                    loadExpressiveChaptersIfNeeded()
+                }
+                expressiveState.update {
+                    AudioPlayExpressiveReducer.toggleOverlay(
+                        it.copy(
+                            hasLogin = AudioPlay.bookSource?.hasLogin() == true,
+                            wakeLockEnabled = AppConfig.audioPlayUseWakeLock,
+                        ),
+                        slot,
+                    )
+                }
+            },
+            onDismissOverlay = {
+                expressiveState.update { it.copy(activeOverlay = AudioPlayerOverlaySlot.NONE) }
+            },
+            onChapterSearchChange = { query ->
+                expressiveState.update { it.copy(chapterSearchQuery = query) }
+            },
+            onSelectChapter = { index ->
+                expressiveState.update { it.copy(activeOverlay = AudioPlayerOverlaySlot.NONE) }
+                if (index != AudioPlay.book?.durChapterIndex || AudioPlay.durChapterPos == 0) {
+                    AudioPlay.skipTo(index)
+                }
+            },
+            onOpenFullToc = {
+                expressiveState.update { it.copy(activeOverlay = AudioPlayerOverlaySlot.NONE) }
+                AudioPlay.book?.let { tocActivityResult.launch(it.bookUrl) }
+            },
+            onSetTimerMinutes = { minutes ->
+                AudioPlay.setTimer(minutes)
+                expressiveState.update { it.copy(timerMinutes = minutes, chapterToStop = 0) }
+            },
+            onSetChapterStop = { count ->
+                AudioPlay.setChapterStop(count)
+                expressiveState.update { it.copy(chapterToStop = count, timerMinutes = if (count > 0) 0 else it.timerMinutes) }
+            },
+            onSetSpeed = { speed ->
+                AudioPlay.setSpeed(speed)
+                expressiveState.update { it.copy(playSpeed = speed) }
+            },
+            onChangeSource = {
+                AudioPlay.book?.let {
+                    showDialogFragment(ChangeBookSourceDialog(it.name, it.author))
+                }
+            },
+            onSkipCredits = {
+                AudioPlay.book?.let {
+                    showDialogFragment(AudioSkipCredits.newInstance(it))
+                }
+            },
+            onCacheRange = { showAudioCacheRange() },
+            onClearCurrentCache = { clearCurrentAudioCache() },
+            onSelectCacheFolder = { selectAudioCacheFolder() },
+            onCopyAudioUrl = {
+                AudioPlay.book?.let { book ->
+                    val url = AudioPlay.durPlayUrl.ifBlank {
+                        AudioPlay.durChapter?.resourceUrl.orEmpty()
+                    }
+                    SourceCallBack.callBackBtn(
+                        this,
+                        SourceCallBack.CLICK_COPY_PLAY_URL,
+                        AudioPlay.bookSource,
+                        book,
+                        AudioPlay.durChapter,
+                        BookType.audio,
+                        url,
+                    ) {
+                        sendToClip(url)
+                    }
+                }
+            },
+            onEditSource = {
+                AudioPlay.bookSource?.let {
+                    sourceEditResult.launch {
+                        putExtra("sourceUrl", it.bookSourceUrl)
+                    }
+                }
+            },
+            onLogin = {
+                AudioPlay.bookSource?.let {
+                    startActivity<SourceLoginActivity> {
+                        putExtra("bookType", BookType.audio)
+                    }
+                }
+            },
+            onToggleWakeLock = { enabled ->
+                AppConfig.audioPlayUseWakeLock = enabled
+                expressiveState.update { it.copy(wakeLockEnabled = enabled) }
+            },
+            onCustomButton = {
+                AudioPlay.bookSource?.let { source ->
+                    AudioPlay.book?.let { book ->
+                        SourceCallBack.callBackBtn(
+                            this,
+                            SourceCallBack.CLICK_CUSTOM_BUTTON,
+                            source,
+                            book,
+                            AudioPlay.durChapter,
+                            BookType.audio,
+                        )
+                    }
+                }
+            },
+            onShowAppLog = { showDialogFragment<AppLogDialog>() },
+        )
+        binding.composeAudioPlayer.isVisible = true
+        binding.composeAudioPlayer.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(
+                    darkTheme = true,
+                    amoledPureBlack = state.amoledPureBlack,
+                ) {
+                    AudioPlayExpressiveScreen(
+                        state = state,
+                        actions = actions,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadExpressiveChaptersIfNeeded() {
+        val bookUrl = AudioPlay.book?.bookUrl ?: return
+        lifecycleScope.launch {
+            val items = withContext(IO) {
+                appDb.bookChapterDao.getChapterList(bookUrl).map { ch ->
+                    AudioChapterUiItem(index = ch.index, title = ch.title)
+                }
+            }
+            expressiveState.update {
+                it.copy(
+                    chapters = items,
+                    chapterCount = maxOf(it.chapterCount, items.size),
+                )
+            }
+        }
+    }
+
+    private fun handleExpressiveBack(): Boolean {
+        if (!useExpressiveUi || !expressiveState.value.hasActiveOverlay) return false
+        expressiveState.update { AudioPlayExpressiveReducer.dismissTopLayer(it) }
+        return true
     }
 
     private fun finishAfterInitError() {
@@ -416,6 +644,9 @@ class AudioPlayActivity :
 
     private fun updatePlayModeIcon() {
         binding.ivPlayMode.setImageResource(playMode.iconRes)
+        if (useExpressiveUi) {
+            expressiveState.update { it.copy(playMode = playMode) }
+        }
     }
 
     private fun upCover(path: String?) {
@@ -567,6 +798,9 @@ class AudioPlayActivity :
             } else {
                 binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
             }
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(isPlaying = it == Status.PLAY) }
+            }
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
             binding.tvSubTitle.text = it
@@ -577,31 +811,52 @@ class AudioPlayActivity :
                     AudioPlay.durChapterIndex + 1,
                     chapterSize,
                 )
-                binding.tvChapterIndex.visible()
+                if (!useExpressiveUi) binding.tvChapterIndex.visible()
             } else {
                 binding.tvChapterIndex.gone()
             }
             binding.ivSkipPrevious.isEnabled = AudioPlay.durChapterIndex > 0
             binding.ivSkipNext.isEnabled =
                 AudioPlay.durChapterIndex < AudioPlay.simulatedChapterSize - 1
+            if (useExpressiveUi) {
+                expressiveState.update { state ->
+                    state.copy(
+                        chapterTitle = it,
+                        chapterIndex = AudioPlay.durChapterIndex,
+                        chapterCount = chapterSize,
+                    )
+                }
+            }
         }
         observeEventSticky<Int>(EventBus.AUDIO_SIZE) {
             binding.playerProgress.max = it
             binding.tvAllTime.text = it.toDurationTime()
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(durationMs = it) }
+            }
         }
         observeEventSticky<Int>(EventBus.AUDIO_PROGRESS) {
             if (!adjustProgress) binding.playerProgress.progress = it
             binding.tvDurTime.text = it.toDurationTime()
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(positionMs = it) }
+            }
         }
         observeEventSticky<Int>(EventBus.AUDIO_BUFFER_PROGRESS) {
             binding.playerProgress.secondaryProgress = it
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(bufferPositionMs = it) }
+            }
         }
         observeEventSticky<Float>(EventBus.AUDIO_SPEED) {
             if (it == 1f) {
                 binding.tvSpeed.invisible()
             } else {
                 binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", it)
-                binding.tvSpeed.visible()
+                if (!useExpressiveUi) binding.tvSpeed.visible()
+            }
+            if (useExpressiveUi) {
+                expressiveState.update { state -> state.copy(playSpeed = it) }
             }
         }
         observeEventSticky<Int>(EventBus.AUDIO_DS) { upTimerText() }
@@ -611,6 +866,15 @@ class AudioPlayActivity :
     private fun upTimerText() {
         val chapter = AudioPlayService.chapterToStop
         val minute = AudioPlayService.timeMinute
+        if (useExpressiveUi) {
+            expressiveState.update { state ->
+                state.copy(
+                    timerMinutes = minute,
+                    chapterToStop = chapter,
+                )
+            }
+            return
+        }
         when {
             chapter > 0 -> {
                 binding.tvTimer.text = getString(R.string.audio_stop_chapters, chapter)
@@ -636,7 +900,10 @@ class AudioPlayActivity :
 
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
-            binding.progressLoading.visible(loading)
+            if (!useExpressiveUi) {
+                binding.progressLoading.visible(loading)
+            }
+            expressiveState.update { state -> state.copy(isLoading = loading) }
         }
     }
 }

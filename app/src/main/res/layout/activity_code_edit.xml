@@ -200,5 +200,11 @@
                 android:textSize="14sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/expressive_code_edit_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone" />
 </LinearLayout>
 

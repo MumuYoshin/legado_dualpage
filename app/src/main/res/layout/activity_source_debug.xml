@@ -22,7 +22,7 @@
         android:layout_height="0dp"
         android:clipToPadding="false"
         app:layoutManager="io.legado.app.ui.widget.recycler.NoChildScrollLinearLayoutManager"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@+id/expressive_source_debug_bar"
         app:layout_constraintTop_toBottomOf="@+id/title_bar" />
 
     <io.legado.app.ui.widget.anima.RotateLoading
@@ -204,5 +204,12 @@
         </LinearLayout>
 
     </io.legado.app.ui.widget.NoChildScrollNestedScrollView>
+
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/expressive_source_debug_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

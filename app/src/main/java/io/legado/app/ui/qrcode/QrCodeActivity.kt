@@ -5,12 +5,17 @@ import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.google.zxing.Result
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.databinding.ActivityQrcodeCaptureBinding
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.QRCodeUtils
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.readBytes
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
@@ -31,6 +36,37 @@ class QrCodeActivity : BaseActivity<ActivityQrcodeCaptureBinding>(), ScanResultC
         supportFragmentManager.beginTransaction()
             .replace(R.id.fl_content, qrCodeFragment, fTag)
             .commit()
+        if (AppConfig.isThumbFirstBookshelf) {
+            setupExpressiveQrOverlay()
+        }
+    }
+
+    private fun setupExpressiveQrOverlay() {
+        binding.titleBar.visibility = View.GONE
+        val state = QrCodeExpressiveState(
+            isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+            amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+        )
+        binding.expressiveQrcodeOverlay.visibility = View.VISIBLE
+        binding.expressiveQrcodeOverlay.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoExpressiveTheme(
+                    darkTheme = true,
+                    amoledPureBlack = state.amoledPureBlack,
+                ) {
+                    QrCodeExpressiveOverlay(
+                        state = state,
+                        onBack = { finish() },
+                        onPickFromGallery = {
+                            selectQrImage.launch {
+                                mode = HandleFileContract.IMAGE
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {

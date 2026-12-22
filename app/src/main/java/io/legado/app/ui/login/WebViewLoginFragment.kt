@@ -14,8 +14,11 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.activityViewModels
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.base.BaseFragment
 import io.legado.app.data.entities.BaseSource
@@ -25,7 +28,9 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.gone
 import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openUrl
@@ -35,6 +40,8 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import androidx.core.net.toUri
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.help.webView.toWebViewRequestConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import splitties.views.bottomPadding
 
 class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
@@ -45,8 +52,11 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
     private var currentWebView: WebView? = null
 
     private var checking = false
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(LoginExpressiveState())
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         binding.root.setBackgroundColor(requireContext().backgroundColor)
         binding.root.setOnApplyWindowInsetsListenerCompat { root, windowInsets ->
             val typeMask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
@@ -55,8 +65,45 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
         }
         setSupportToolbar(binding.titleBar.toolbar)
         viewModel.source?.let {
-            binding.titleBar.title = getString(R.string.login_source, it.getTag())
+            val title = getString(R.string.login_source, it.getTag())
+            binding.titleBar.title = title
             initWebView(it)
+            if (useExpressiveUi) {
+                setupExpressiveLoginBar(title, it)
+            }
+        }
+    }
+
+    private fun setupExpressiveLoginBar(title: String, source: BaseSource) {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                title = title,
+                isLeftHanded = requireContext().getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = requireContext().getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveLoginBar.visibility = View.VISIBLE
+        binding.expressiveLoginBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    LoginExpressiveBar(
+                        state = state,
+                        onBack = { activity?.finish() },
+                        onRefresh = { currentWebView?.reload() },
+                        onConfirmCookie = {
+                            if (!checking) {
+                                checking = true
+                                expressiveState.update { s -> s.copy(isChecking = true) }
+                                binding.root.snackbar(R.string.check_host_cookie)
+                                loadUrl(source)
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 

@@ -19,10 +19,17 @@ import android.webkit.WebViewClient
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
@@ -137,6 +144,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     private var isFullScreen = false
     private var orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var menuCustomBtn: MenuItem? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(VideoPlayerExpressiveState())
     private val bookSourceEditResult =
         registerForActivityResult(StartActivityContract(BookSourceEditActivity::class.java)) {
             if (it.resultCode == RESULT_OK) {
@@ -221,12 +230,71 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         setupPlayerView()
         initView()
         upView()
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveVideoBar()
+        }
         onBackPressedDispatcher.addCallback(this) {
             if (isFullScreen) {
                 toggleFullScreen()
                 return@addCallback
             }
             finish()
+        }
+    }
+
+    private fun setupExpressiveVideoBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                title = VideoPlay.videoTitle.orEmpty(),
+                isFavorite = VideoPlay.rssStar != null,
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveVideoPlayerBar.visibility = View.VISIBLE
+        binding.expressiveVideoPlayerBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    VideoPlayerExpressiveBar(
+                        state = state,
+                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                        onToggleFavorite = {
+                            viewModel.addFavorite {
+                                VideoPlay.rssStar?.let { star ->
+                                    expressiveState.update { s -> s.copy(isFavorite = true) }
+                                    showDialogFragment(RssFavoritesDialog(star))
+                                }
+                            }
+                        },
+                        onFloatWindow = { startFloatingWindow() },
+                        onCopyUrl = {
+                            val url = VideoPlay.videoUrl
+                            if (url.isNullOrBlank()) {
+                                toastOnUi("暂无播放地址")
+                            } else {
+                                VideoPlay.book?.let { book ->
+                                    SourceCallBack.callBackBtn(
+                                        this@VideoPlayerActivity,
+                                        SourceCallBack.CLICK_COPY_PLAY_URL,
+                                        VideoPlay.source as? BookSource,
+                                        book,
+                                        VideoPlay.chapter,
+                                        BookType.video,
+                                        url,
+                                    ) {
+                                        sendToClip(url)
+                                    }
+                                } ?: sendToClip(url)
+                            }
+                        },
+                        onOpenSettings = { showDialogFragment(SettingsDialog(this@VideoPlayerActivity)) },
+                    )
+                }
+            }
         }
     }
 
@@ -510,13 +578,21 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE //横屏
             }
-            supportActionBar?.hide()
+            if (useExpressiveUi) {
+                binding.expressiveVideoPlayerBar.gone()
+            } else {
+                supportActionBar?.hide()
+            }
             binding.chaptersContainer.gone()
             binding.data.gone()
             playerView.startWindowFullscreen(this, false, false)
         } else {
             requestedOrientation = orientation
-            supportActionBar?.show()
+            if (useExpressiveUi) {
+                binding.expressiveVideoPlayerBar.visible()
+            } else {
+                supportActionBar?.show()
+            }
             if (VideoPlay.book != null) {
                 binding.chaptersContainer.visible()
                 binding.data.visible()

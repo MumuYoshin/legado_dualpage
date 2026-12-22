@@ -323,6 +323,15 @@ class BookSourceAdapter(
         callBack.upCountView()
     }
 
+    fun clearSelection() {
+        if (selected.isEmpty()) return
+        selected.clear()
+        notifyItemRangeChanged(0, itemCount, Bundle().apply {
+            putString("selected", null)
+        })
+        callBack.upCountView()
+    }
+
     fun checkSelectedInterval() {
         val selectedPosition = linkedSetOf<Int>()
         getItems().forEachIndexed { index, it ->

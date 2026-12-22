@@ -22,9 +22,12 @@ import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.annotation.Keep
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.textfield.TextInputEditText
 import io.github.rosemoe.sora.event.PublishSearchResultEvent
@@ -50,9 +53,11 @@ import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.code.config.ChangeThemeDialog
 import io.legado.app.ui.code.config.SettingsDialog
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.widget.code.EditSafety
 import io.legado.app.ui.widget.keyboard.KeyboardToolPop
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.imeHeight
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
@@ -61,6 +66,8 @@ import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 class CodeEditActivity :
     VMBaseActivity<ActivityCodeEditBinding, CodeEditViewModel>(),
@@ -101,6 +108,8 @@ class CodeEditActivity :
     private var safeEditorReadTimeout: Runnable? = null
     private var editorReady = false
     private var textActions: CodeTextActions? = null
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(CodeEditExpressiveState())
 
     private enum class SafeEditorStatus {
         IDLE,
@@ -114,6 +123,7 @@ class CodeEditActivity :
     private var themeIndex = -1
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         // SavedStateHandle is available only after BaseActivity has called super.onCreate.
         if (!isInitialized) {
             viewModel.initSora()
@@ -139,9 +149,57 @@ class CodeEditActivity :
                 setupCodeEditor(text)
             }
             editorReady = true
+            if (useExpressiveUi) {
+                expressiveState.update {
+                    it.copy(
+                        title = viewModel.title.orEmpty(),
+                        showSoraActions = !useSafeEditor,
+                        showDebugAction = intent.getBooleanExtra(EXTRA_SHOW_DEBUG_SOURCE, false),
+                    )
+                }
+            }
             invalidateOptionsMenu()
         }
         initView()
+        if (useExpressiveUi) {
+            setupExpressiveCodeEditBar()
+        }
+    }
+
+    private fun setupExpressiveCodeEditBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                title = viewModel.title.orEmpty(),
+                showSoraActions = !useSafeEditor,
+                showDebugAction = intent.getBooleanExtra(EXTRA_SHOW_DEBUG_SOURCE, false),
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveCodeEditBar.visibility = View.VISIBLE
+        binding.expressiveCodeEditBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    CodeEditExpressiveBar(
+                        state = state,
+                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                        onSearch = { if (!useSafeEditor) search() },
+                        onFormat = { if (!useSafeEditor) viewModel.formatCode(editor) },
+                        onChangeTheme = { if (!useSafeEditor) showDialogFragment(ChangeThemeDialog()) },
+                        onOpenSettings = {
+                            if (!useSafeEditor) {
+                                showDialogFragment(SettingsDialog(this@CodeEditActivity, this@CodeEditActivity))
+                            }
+                        },
+                        onDebugSource = { returnText(RESULT_ACTION_DEBUG_SOURCE) },
+                        onSave = { save(false) },
+                    )
+                }
+            }
+        }
     }
 
     private fun initView() {

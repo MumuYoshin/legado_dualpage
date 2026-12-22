@@ -18,12 +18,19 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.size
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppConst.imagePathKey
 import io.legado.app.databinding.ActivityWebViewBinding
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import io.legado.app.help.http.CookieStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.SourceVerificationHelp
@@ -98,11 +105,15 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         }
     }
 
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(WebViewExpressiveState())
+
     private fun refresh() {
         currentWebView.reload()
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         binding.root.setOnApplyWindowInsetsListenerCompat { view, windowInsets ->
             val typeMask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
             view.bottomPadding = windowInsets.getInsets(typeMask).bottom
@@ -122,9 +133,19 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         currentWebView.post {
             currentWebView.clearHistory()
         }
-        binding.titleBar.title = intent.getStringExtra("title") ?: getString(R.string.loading)
-        binding.titleBar.subtitle = intent.getStringExtra("sourceName")
+        val initialTitle = intent.getStringExtra("title") ?: getString(R.string.loading)
+        val initialSubtitle = intent.getStringExtra("sourceName").orEmpty()
+        binding.titleBar.title = initialTitle
+        binding.titleBar.subtitle = initialSubtitle
+        if (useExpressiveUi) {
+            setupExpressiveWebViewBar(initialTitle, initialSubtitle)
+        }
         viewModel.initData(intent) {
+            if (useExpressiveUi) {
+                expressiveState.update {
+                    it.copy(isVerificationMode = viewModel.sourceVerificationEnable)
+                }
+            }
             val url = viewModel.baseUrl
             val headerMap = viewModel.headerMap
             val requestConfig = headerMap.toWebViewRequestConfig(AppConfig.userAgent)
@@ -246,11 +267,52 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         return super.onCompatOptionsItemSelected(item)
     }
 
+    private fun setupExpressiveWebViewBar(initialTitle: String, initialSubtitle: String) {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                title = initialTitle,
+                subtitle = initialSubtitle,
+                isVerificationMode = viewModel.sourceVerificationEnable,
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveWebViewBar.visibility = View.VISIBLE
+        binding.expressiveWebViewBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    WebViewExpressiveBar(
+                        state = state,
+                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                        onRefresh = { refresh() },
+                        onCopyUrl = { sendToClip(viewModel.baseUrl) },
+                        onOpenInBrowser = { openUrl(viewModel.baseUrl) },
+                        onToggleFullscreen = { toggleFullScreen() },
+                        onConfirmDone = {
+                            if (viewModel.sourceVerificationEnable) {
+                                viewModel.saveVerificationResult(currentWebView) {
+                                    finish()
+                                }
+                            } else {
+                                finish()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     //实现starBrowser调起页面全屏
     private fun toggleFullScreen() {
         isFullScreen = !isFullScreen
         toggleSystemBar(!isFullScreen)
-        if (isFullScreen) {
+        if (useExpressiveUi) {
+            binding.expressiveWebViewBar.visibility = if (isFullScreen) View.GONE else View.VISIBLE
+        } else if (isFullScreen) {
             supportActionBar?.hide()
         } else {
             supportActionBar?.show()
@@ -448,6 +510,9 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
             super.onProgressChanged(view, newProgress)
             binding.progressBar.setDurProgress(newProgress)
             binding.progressBar.gone(newProgress == 100)
+            if (useExpressiveUi) {
+                expressiveState.update { it.copy(isLoading = newProgress < 100) }
+            }
         }
 
         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -531,10 +596,14 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
                 CookieStore.setCookie(it, cookieManager.getCookie(it))
             }
             view?.title?.let { title ->
-                if (title != url && title != view.url && title.isNotBlank()) {
-                    binding.titleBar.title = title
+                val resolvedTitle = if (title != url && title != view.url && title.isNotBlank()) {
+                    title
                 } else {
-                    binding.titleBar.title = intent.getStringExtra("title")
+                    intent.getStringExtra("title")
+                }
+                binding.titleBar.title = resolvedTitle
+                if (useExpressiveUi && !resolvedTitle.isNullOrBlank()) {
+                    expressiveState.update { it.copy(title = resolvedTitle) }
                 }
                 view.evaluateJavascript("!!window._cf_chl_opt") {
                     if (it == "true") {

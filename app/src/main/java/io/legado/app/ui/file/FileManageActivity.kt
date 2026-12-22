@@ -7,7 +7,10 @@ import android.view.ViewGroup
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
@@ -18,15 +21,20 @@ import io.legado.app.constant.AppConst
 import io.legado.app.databinding.ActivityFileManageBinding
 import io.legado.app.databinding.ItemFileBinding
 import io.legado.app.databinding.ItemPathPickerBinding
+import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.file.utils.FilePickerIcon
 import io.legado.app.ui.widget.popupActionMenu
 import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.ConvertUtils
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.openFileUri
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 
 class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageViewModel>() {
@@ -44,11 +52,51 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
         FileAdapter()
     }
     private val currentFiles = arrayListOf<File>()
+    private var useExpressiveUi = false
+    private val expressiveState = MutableStateFlow(FileManageExpressiveState())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
         initView()
         initSearchView()
+        if (useExpressiveUi) {
+            setupExpressiveFileManageBar()
+        }
         viewModel.upFiles(viewModel.rootDoc)
+    }
+
+    private fun setupExpressiveFileManageBar() {
+        binding.titleBar.visibility = View.GONE
+        expressiveState.update {
+            it.copy(
+                currentFolderName = viewModel.lastDir?.name.orEmpty(),
+                canGoUp = viewModel.lastDir != viewModel.rootDoc,
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+            )
+        }
+        binding.expressiveFileManageBar.visibility = View.VISIBLE
+        binding.expressiveFileManageBar.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by expressiveState.collectAsStateWithLifecycle()
+                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
+                    FileManageExpressiveBar(
+                        state = state,
+                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                        onGoUp = { gotoLastDir() },
+                        onToggleSearch = {
+                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                        },
+                        onSearchQueryChange = { q ->
+                            expressiveState.update { it.copy(searchQuery = q) }
+                            searchView.setQuery(q, false)
+                            updateFiles()
+                        },
+                    )
+                }
+            }
+        }
     }
 
     private fun initView() {
@@ -57,8 +105,23 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         binding.recyclerView.addItemDecoration(VerticalDivider(this))
         binding.recyclerView.adapter = fileAdapter
-        binding.recyclerView.applyNavigationBarPadding()
+        if (!useExpressiveUi) {
+            binding.recyclerView.applyNavigationBarPadding()
+        }
         onBackPressedDispatcher.addCallback(this) {
+            if (useExpressiveUi) {
+                val cur = expressiveState.value
+                if (cur.isSearchExpanded) {
+                    expressiveState.update { it.copy(isSearchExpanded = false) }
+                    return@addCallback
+                }
+                if (cur.searchQuery.isNotEmpty()) {
+                    expressiveState.update { it.copy(searchQuery = "") }
+                    searchView.setQuery("", false)
+                    updateFiles()
+                    return@addCallback
+                }
+            }
             if (viewModel.lastDir != viewModel.rootDoc) {
                 gotoLastDir()
                 return@addCallback
@@ -104,6 +167,15 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
     override fun observeLiveBus() {
         viewModel.filesLiveData.observe(this) {
             searchView.setQuery("", false)
+            if (useExpressiveUi) {
+                expressiveState.update { state ->
+                    state.copy(
+                        searchQuery = "",
+                        currentFolderName = viewModel.lastDir?.name.orEmpty(),
+                        canGoUp = viewModel.lastDir != viewModel.rootDoc,
+                    )
+                }
+            }
             currentFiles.clear()
             currentFiles.addAll(it)
             updateFiles()

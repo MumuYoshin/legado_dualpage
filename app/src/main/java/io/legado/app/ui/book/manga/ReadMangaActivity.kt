@@ -13,11 +13,16 @@ import android.view.animation.LinearInterpolator
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.net.toUri
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -73,8 +78,10 @@ import io.legado.app.utils.fastBinarySearch
 import io.legado.app.utils.findCenterViewPosition
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getCompatColor
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.gone
 import io.legado.app.utils.observeEvent
+import io.legado.app.utils.postEvent
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.toggleSystemBar
@@ -169,6 +176,10 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     private val df by lazy {
         DecimalFormat("0.0%")
     }
+    private var useExpressiveHud = false
+    private val mangaOverlayState = MutableStateFlow(MangaOverlayState())
+    private val isAnyMenuVisible: Boolean
+        get() = if (useExpressiveHud) mangaOverlayState.value.isAnyOpen else binding.mangaMenu.isVisible
 
     override fun onCreate(savedInstanceState: Bundle?) {
         upLayoutInDisplayCutoutMode()
@@ -176,7 +187,10 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        onBackPressedDispatcher.addCallback(this) { finish() }
+        useExpressiveHud = AppConfig.isComposeReaderOverlayEnabled
+        onBackPressedDispatcher.addCallback(this) {
+            if (!handleExpressiveBack()) finish()
+        }
         ReadManga.register(this)
         upSystemUiVisibility(false)
         initRecyclerView()
@@ -199,11 +213,225 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         mMangaFooterConfig =
             GSON.fromJsonObject<MangaFooterConfig>(AppConfig.mangaFooterConfig).getOrNull()
                 ?: MangaFooterConfig()
+        if (useExpressiveHud) {
+            setupExpressiveMangaOverlay()
+        }
+    }
+
+    private fun setupExpressiveMangaOverlay() {
+        syncExpressiveConfigState()
+        val actions = MangaOverlayActions(
+            onBack = { finish() },
+            onDismissAll = { setExpressiveSlot(MangaOverlaySlot.NONE) },
+            onDismissTopLayer = { dismissExpressiveTopLayer() },
+            onOpenSubSheet = { slot -> setExpressiveSlot(slot) },
+            onOpenBookInfo = {
+                setExpressiveSlot(MangaOverlaySlot.NONE)
+                openBookInfoActivity()
+            },
+            onChangeSource = {
+                setExpressiveSlot(MangaOverlaySlot.NONE)
+                ReadManga.book?.let {
+                    showDialogFragment(ChangeBookSourceDialog(it.name, it.author))
+                }
+            },
+            onRefresh = {
+                setExpressiveSlot(MangaOverlaySlot.NONE)
+                showLoading()
+                ReadManga.book?.let { viewModel.refreshContentDur(it) }
+            },
+            onDownload = {
+                setExpressiveSlot(MangaOverlaySlot.NONE)
+                ReadManga.book?.let { showBookDownloadDialog(it) }
+            },
+            onOpenCatalog = {
+                setExpressiveSlot(MangaOverlaySlot.NONE)
+                ReadManga.book?.let { tocActivity.launch(it.bookUrl) }
+            },
+            onPrevChapter = { ReadManga.moveToPrevChapter(true) },
+            onNextChapter = { ReadManga.moveToNextChapter(true) },
+            onSkipToPage = { index ->
+                skipToPage(index)
+                mangaOverlayState.update { it.copy(pageIndex = index) }
+            },
+            onToggleHorizontalScroll = { enabled ->
+                AppConfig.enableMangaHorizontalScroll = enabled
+                setHorizontalScroll(enabled)
+                @Suppress("NotifyDataSetChanged")
+                mAdapter.notifyDataSetChanged()
+                mangaOverlayState.update { it.copy(isHorizontalScroll = enabled) }
+            },
+            onToggleRightToLeft = { enabled ->
+                AppConfig.mangaRightToLeft = enabled
+                setHorizontalScroll(AppConfig.enableMangaHorizontalScroll)
+                mangaOverlayState.update { it.copy(isRightToLeft = enabled) }
+            },
+            onToggleDisableHorizontalPageSnap = { disabled ->
+                AppConfig.disableHorizontalPageSnap = disabled
+                updatePageSnap()
+                mangaOverlayState.update { it.copy(disableHorizontalPageSnap = disabled) }
+            },
+            onToggleDisableMangaPageAnim = { disabled ->
+                AppConfig.disableMangaPageAnim = disabled
+                updatePageSnap()
+                mangaOverlayState.update { it.copy(disableMangaPageAnim = disabled) }
+            },
+            onToggleDisableMangaScale = { disabled ->
+                AppConfig.disableMangaScale = disabled
+                setDisableMangaScale(disabled)
+                mangaOverlayState.update { it.copy(disableMangaScale = disabled) }
+            },
+            onToggleDisableClickScroll = { disabled ->
+                AppConfig.disableClickScroll = disabled
+                setDisableClickScroll(disabled)
+                mangaOverlayState.update { it.copy(disableClickScroll = disabled) }
+            },
+            onToggleLongClickSaveImage = { enabled ->
+                AppConfig.mangaLongClickSaveImage = enabled
+                mangaOverlayState.update { it.copy(longClickSaveImage = enabled) }
+            },
+            onToggleHideMangaTitle = { hidden ->
+                AppConfig.hideMangaTitle = hidden
+                ReadManga.loadContent()
+                mangaOverlayState.update { it.copy(hideMangaTitle = hidden) }
+            },
+            onToggleAutoPage = { enabled ->
+                mScrollTimer.isEnabledPage = enabled
+                enableAutoScrollPage = enabled
+                if (enabled) {
+                    enableAutoScroll = false
+                    mScrollTimer.isEnabled = false
+                }
+                updatePageSnap()
+                mangaOverlayState.update { MangaOverlayReducer.toggleAutoPage(it, enabled) }
+            },
+            onToggleAutoScroll = { enabled ->
+                mScrollTimer.isEnabled = enabled
+                enableAutoScroll = enabled
+                if (enabled) {
+                    enableAutoScrollPage = false
+                    mScrollTimer.isEnabledPage = false
+                }
+                updatePageSnap()
+                mangaOverlayState.update { MangaOverlayReducer.toggleAutoScroll(it, enabled) }
+            },
+            onUpdateAutoPageSpeed = { speed ->
+                val clamped = MangaOverlayReducer.clampAutoSpeed(speed)
+                AppConfig.mangaAutoPageSpeed = clamped
+                mScrollTimer.setSpeed(clamped)
+                if (enableAutoScrollPage) {
+                    mScrollTimer.isEnabledPage = true
+                }
+                mangaOverlayState.update { it.copy(autoPageSpeed = clamped) }
+            },
+            onUpdatePreDownloadNum = { count ->
+                val clamped = MangaOverlayReducer.clampPreDownload(count)
+                AppConfig.mangaPreDownloadNum = clamped
+                setRecyclerViewPreloader(clamped)
+                mangaOverlayState.update { it.copy(preDownloadNum = clamped) }
+            },
+            onToggleEInk = { enabled ->
+                AppConfig.enableMangaEInk = enabled
+                if (enabled) AppConfig.enableMangaGray = false
+                mAdapter.enableMangaEInk(enabled, AppConfig.mangaEInkThreshold)
+                mangaOverlayState.update { MangaOverlayReducer.toggleEInk(it, enabled) }
+            },
+            onUpdateEInkThreshold = { threshold ->
+                val clamped = threshold.coerceIn(0, 255)
+                AppConfig.mangaEInkThreshold = clamped
+                updateEepaper(clamped)
+                mangaOverlayState.update { it.copy(eInkThreshold = clamped) }
+            },
+            onToggleGray = { enabled ->
+                AppConfig.enableMangaGray = enabled
+                if (enabled) AppConfig.enableMangaEInk = false
+                mAdapter.enableGray(enabled)
+                mangaOverlayState.update { MangaOverlayReducer.toggleGray(it, enabled) }
+            },
+            onUpdateColorFilter = { config ->
+                AppConfig.mangaColorFilter = config.toJson()
+                updateColorFilter(config)
+                mangaOverlayState.update { it.copy(colorFilter = config) }
+            },
+            onUpdateFooterConfig = { config ->
+                mMangaFooterConfig = config
+                AppConfig.mangaFooterConfig = GSON.toJson(config)
+                postEvent(EventBus.UP_MANGA_CONFIG, config)
+                mangaOverlayState.update { it.copy(footerConfig = config) }
+            },
+        )
+        binding.composeMangaOverlay.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by mangaOverlayState.collectAsStateWithLifecycle()
+                MangaOverlayHost(
+                    state = state,
+                    actions = actions,
+                )
+            }
+        }
+    }
+
+    private fun syncExpressiveConfigState() {
+        val colorFilter =
+            GSON.fromJsonObject<MangaColorFilterConfig>(AppConfig.mangaColorFilter).getOrNull()
+                ?: MangaColorFilterConfig()
+        mangaOverlayState.update {
+            it.copy(
+                bookTitle = ReadManga.book?.name.orEmpty(),
+                sourceName = ReadManga.bookSource?.bookSourceName.orEmpty(),
+                isHorizontalScroll = AppConfig.enableMangaHorizontalScroll,
+                isRightToLeft = AppConfig.mangaRightToLeft,
+                disableHorizontalPageSnap = AppConfig.disableHorizontalPageSnap,
+                disableMangaPageAnim = AppConfig.disableMangaPageAnim,
+                disableMangaScale = AppConfig.disableMangaScale,
+                disableClickScroll = AppConfig.disableClickScroll,
+                longClickSaveImage = AppConfig.mangaLongClickSaveImage,
+                hideMangaTitle = AppConfig.hideMangaTitle,
+                enableAutoPage = enableAutoScrollPage,
+                enableAutoScroll = enableAutoScroll,
+                autoPageSpeed = AppConfig.mangaAutoPageSpeed,
+                preDownloadNum = AppConfig.mangaPreDownloadNum,
+                enableEInk = AppConfig.enableMangaEInk,
+                eInkThreshold = AppConfig.mangaEInkThreshold,
+                enableGray = AppConfig.enableMangaGray,
+                colorFilter = colorFilter,
+                footerConfig = mMangaFooterConfig,
+                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
+            )
+        }
+    }
+
+    private fun setExpressiveSlot(slot: MangaOverlaySlot) {
+        if (slot != MangaOverlaySlot.NONE) {
+            syncExpressiveConfigState()
+        }
+        val wasOpen = mangaOverlayState.value.isAnyOpen
+        mangaOverlayState.update { it.copy(activeSlot = slot) }
+        val isOpen = slot != MangaOverlaySlot.NONE
+        binding.composeMangaOverlay.isVisible = isOpen
+        if (wasOpen != isOpen) {
+            upSystemUiVisibility(isOpen)
+        }
+    }
+
+    private fun dismissExpressiveTopLayer() {
+        val next = MangaOverlayReducer.dismissTopLayer(mangaOverlayState.value)
+        setExpressiveSlot(next.activeSlot)
+    }
+
+    private fun handleExpressiveBack(): Boolean {
+        if (!useExpressiveHud || !mangaOverlayState.value.isAnyOpen) return false
+        dismissExpressiveTopLayer()
+        return true
     }
 
     override fun observeLiveBus() {
         observeEvent<MangaFooterConfig>(EventBus.UP_MANGA_CONFIG) {
             mMangaFooterConfig = it
+            if (useExpressiveHud) {
+                mangaOverlayState.update { state -> state.copy(footerConfig = it) }
+            }
             val item = mAdapter.getItem(binding.recyclerView.findCenterViewPosition())
             upInfoBar(item)
         }
@@ -247,6 +475,17 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                         }
                         if (item is MangaPage) {
                             binding.mangaMenu.upSeekBar(item.index, item.imageCount)
+                            if (useExpressiveHud) {
+                                mangaOverlayState.update {
+                                    it.copy(
+                                        pageIndex = item.index,
+                                        pageCount = item.imageCount.coerceAtLeast(1),
+                                        chapterIndex = item.chapterIndex,
+                                        chapterCount = item.chapterSize.coerceAtLeast(1),
+                                        chapterName = item.mChapterName,
+                                    )
+                                }
+                            }
                             upInfoBar(item)
                         }
                     }
@@ -268,7 +507,15 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         }
         binding.webtoonFrame.run {
             onTouchMiddle {
-                if (!binding.mangaMenu.isVisible && !loadingViewVisible) {
+                if (useExpressiveHud) {
+                    if (!loadingViewVisible) {
+                        if (mangaOverlayState.value.isAnyOpen) {
+                            setExpressiveSlot(MangaOverlaySlot.NONE)
+                        } else {
+                            setExpressiveSlot(MangaOverlaySlot.HUD)
+                        }
+                    }
+                } else if (!binding.mangaMenu.isVisible && !loadingViewVisible) {
                     binding.mangaMenu.runMenuIn()
                 }
             }
@@ -323,6 +570,20 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                             loadMoreView.visible()
                             ReadManga.curMangaChapter?.let { chapter ->
                                 binding.mangaMenu.upSeekBar(ReadManga.durChapterPos, chapter.imageCount)
+                                if (useExpressiveHud) {
+                                    val curPage = list.getOrNull(pos) as? MangaPage
+                                    mangaOverlayState.update {
+                                        it.copy(
+                                            bookTitle = ReadManga.book?.name.orEmpty(),
+                                            sourceName = ReadManga.bookSource?.bookSourceName.orEmpty(),
+                                            chapterName = curPage?.mChapterName ?: chapter.chapter.title,
+                                            pageIndex = ReadManga.durChapterPos,
+                                            pageCount = chapter.imageCount.coerceAtLeast(1),
+                                            chapterIndex = curPage?.chapterIndex ?: ReadManga.durChapterIndex,
+                                            chapterCount = (curPage?.chapterSize ?: ReadManga.chapterSize).coerceAtLeast(1),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -729,6 +990,14 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         val isDown = action == 0
 
         if (keyCode == KeyEvent.KEYCODE_MENU) {
+            if (useExpressiveHud) {
+                if (isDown && !loadingViewVisible) {
+                    setExpressiveSlot(
+                        if (mangaOverlayState.value.isAnyOpen) MangaOverlaySlot.NONE else MangaOverlaySlot.HUD
+                    )
+                }
+                return true
+            }
             if (isDown && !binding.mangaMenu.canShowMenu) {
                 binding.mangaMenu.runMenuIn()
                 return true
@@ -738,7 +1007,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                 return true
             }
         }
-        if (!binding.mangaMenu.isVisible && !loadingViewVisible) {
+        if (!isAnyMenuVisible && !loadingViewVisible) {
             val direction = when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (mLayoutManager.reverseLayout) 1 else -1
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (mLayoutManager.reverseLayout) -1 else 1
@@ -768,7 +1037,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     private fun setHorizontalScroll(enable: Boolean) {
         val recycler = binding.recyclerView
         val anchor = recycler.currentPagePosition()
-        val resumeAutoScroll = enableAutoScroll && !binding.mangaMenu.isVisible
+        val resumeAutoScroll = enableAutoScroll && !isAnyMenuVisible
         if (resumeAutoScroll) mScrollTimer.isEnabled = false
         recycler.stopScroll()
         mPagerSnapHelper.attachToRecyclerView(null)
