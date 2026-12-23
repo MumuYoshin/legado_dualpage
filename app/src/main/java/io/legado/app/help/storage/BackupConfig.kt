@@ -102,6 +102,9 @@ object BackupConfig {
 
     //自动忽略keys
     private val ignorePrefKeys = arrayOf(
+        PreferKey.bookGroupStyle,
+        PreferKey.composeReaderOverlay,
+        PreferKey.readerNightTheme,
         PreferKey.defaultCover,
         PreferKey.defaultCoverDark,
         PreferKey.backupPath,

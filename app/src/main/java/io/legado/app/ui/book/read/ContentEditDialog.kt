@@ -186,7 +186,7 @@ class ContentEditDialog : BaseDialogFragment(R.layout.dialog_content_edit) {
         plainText = requireContext().getPrefBoolean(PREF_PLAIN_TEXT, false)
         restoredScrollY = savedInstanceState?.getInt(STATE_SCROLL_Y)
         if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
-            val isDark = io.legado.app.help.config.AppConfig.isNightTheme
+            val isDark = io.legado.app.help.config.AppConfig.isReaderNightTheme
             val surface = if (isDark) 0xFF161718.toInt() else 0xFFF6F1E7.toInt()
             val topBar = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
             val fg = if (isDark) 0xFFD6D2CC.toInt() else 0xFF2B2621.toInt()

@@ -59,7 +59,7 @@ class TipConfigDialog : BaseDialogFragment(R.layout.dialog_tip_config),
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
-            val isDark = io.legado.app.help.config.AppConfig.isNightTheme
+            val isDark = io.legado.app.help.config.AppConfig.isReaderNightTheme
             val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
             val radius = 24f * resources.displayMetrics.density
             view.background = android.graphics.drawable.GradientDrawable().apply {

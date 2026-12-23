@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,9 +66,10 @@ fun BookInfoEditExpressiveScreen(
                 fab = { height ->
                     Surface(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(height / 2))
+                            .size(height)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
                             .clickable(enabled = state.canSave, onClick = onSave),
-                        shape = RoundedCornerShape(height / 2),
+                        shape = androidx.compose.foundation.shape.CircleShape,
                         color = if (state.canSave) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceContainerHighest,
                         contentColor = if (state.canSave) MaterialTheme.colorScheme.onPrimaryContainer
@@ -75,41 +77,27 @@ fun BookInfoEditExpressiveScreen(
                         shadowElevation = 6.dp,
                     ) {
                         androidx.compose.foundation.layout.Box(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = stringResource(R.string.action_save),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                     }
                 },
                 capsuleContent = {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable(onClick = onBack),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = stringResource(R.string.book_info_edit),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
+                    io.legado.app.ui.compose.components.ExpressiveBottomBackButton(
+                        onClick = onBack,
+                        contentDescription = stringResource(R.string.back),
+                    )
+                    Text(
+                        text = stringResource(R.string.book_info_edit),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
                 },
             )
         },

@@ -59,7 +59,7 @@ class HighlightNoteDialog() : BaseDialogFragment(R.layout.dialog_highlight_note,
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 HighlightNoteExpressiveSheet(
-                    isDarkTheme = AppConfig.isNightTheme,
+                    isDarkTheme = AppConfig.isReaderNightTheme,
                     chapterName = highlight.chapterName,
                     initialBookText = highlight.bookText,
                     initialNote = highlight.note,

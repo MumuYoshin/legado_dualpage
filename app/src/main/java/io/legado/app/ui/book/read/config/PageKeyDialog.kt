@@ -36,7 +36,7 @@ class PageKeyDialog(context: Context) : Dialog(context) {
         setContentView(binding.root)
         binding.run {
             if (io.legado.app.help.config.AppConfig.isComposeReaderOverlayEnabled) {
-                val isDark = io.legado.app.help.config.AppConfig.isNightTheme
+                val isDark = io.legado.app.help.config.AppConfig.isReaderNightTheme
                 val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
                 val fg = if (isDark) 0xFFD6D2CC.toInt() else 0xFF2B2621.toInt()
                 val density = context.resources.displayMetrics.density

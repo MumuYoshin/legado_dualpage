@@ -60,7 +60,10 @@ fun QrCodeExpressiveOverlay(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(
+                    horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                    vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             ExpressiveBottomActionBar(

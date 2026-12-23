@@ -316,24 +316,28 @@ fun BookInfoExpressiveScreen(
         )
 
         // Floating thumb-anchored action hub
+        val hubHeight = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight()
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(
+                    horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                    vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+                    .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                    .fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(io.legado.app.ui.compose.components.ExpressiveBottomHubGap),
             ) {
                 val actionCapsule: @Composable (Modifier) -> Unit = { capMod ->
                     Surface(
-                        modifier = capMod.height(60.dp),
+                        modifier = capMod.height(hubHeight),
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         tonalElevation = 4.dp,
@@ -387,12 +391,12 @@ fun BookInfoExpressiveScreen(
 
                 val readOrb: @Composable () -> Unit = {
                     Box(
-                        modifier = Modifier.size(60.dp),
+                        modifier = Modifier.size(hubHeight),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
                             modifier = Modifier
-                                .size(56.dp)
+                                .fillMaxSize()
                                 .clip(CircleShape)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -413,8 +417,8 @@ fun BookInfoExpressiveScreen(
                         }
                         if (state.isLoading) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(60.dp),
-                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.fillMaxSize(),
+                                strokeWidth = 3.dp,
                                 color = MaterialTheme.colorScheme.primary,
                                 trackColor = sameHue.progressRingTrack,
                             )

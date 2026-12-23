@@ -1302,6 +1302,12 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_MENU) return super.dispatchKeyEvent(event)
+        if (AppConfig.isComposeReaderOverlayEnabled) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                showActionMenu()
+            }
+            return true
+        }
         return inputController.onMenuKey(
             down = event.action == KeyEvent.ACTION_DOWN,
             canShowMenu = binding.readMenu.canShowMenu,

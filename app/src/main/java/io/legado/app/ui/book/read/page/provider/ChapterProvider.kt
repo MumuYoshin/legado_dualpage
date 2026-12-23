@@ -331,7 +331,7 @@ object ChapterProvider {
         verticalVertCache.clear()
         verticalGlyphCache.clear()
         reviewPaint.color = ReadBookConfig.reviewIconColor.takeIf { it != 0 }
-            ?: if (AppConfig.isNightTheme) {
+            ?: if (AppConfig.isReaderNightTheme) {
                 ColorUtils.lightenColor(contentPaint.color)
             } else {
                 ColorUtils.darkenColor(contentPaint.color)

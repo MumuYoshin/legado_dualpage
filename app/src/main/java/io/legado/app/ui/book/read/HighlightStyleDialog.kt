@@ -73,7 +73,7 @@ class HighlightStyleDialog : BottomSheetDialogFragment(),
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 io.legado.app.ui.book.read.compose.HighlightStyleExpressiveSheet(
-                    isDarkTheme = io.legado.app.help.config.AppConfig.isNightTheme,
+                    isDarkTheme = io.legado.app.help.config.AppConfig.isReaderNightTheme,
                     presetColors = presetColors,
                     channels = expressiveChannels.value,
                     fontLabel = expressiveFontLabel.value,

@@ -21,7 +21,9 @@ import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import io.legado.app.R
+import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
+import io.legado.app.utils.postEvent
 import io.legado.app.data.appDb
 import io.legado.app.databinding.ViewReadMenuBinding
 import io.legado.app.help.config.AppConfig
@@ -166,7 +168,7 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     private fun initView(reset: Boolean = false) = binding.run {
-        if (AppConfig.isNightTheme) {
+        if (AppConfig.isReaderNightTheme) {
             fabNightTheme.setImageResource(R.drawable.ic_daytime)
         } else {
             fabNightTheme.setImageResource(R.drawable.ic_brightness)
@@ -573,8 +575,9 @@ class ReadMenu @JvmOverloads constructor(
 
         //夜间模式
         fabNightTheme.setOnClickListener {
-            AppConfig.isNightTheme = !AppConfig.isNightTheme
-            ThemeConfig.applyDayNight(context)
+            AppConfig.isReaderNightTheme = !AppConfig.isReaderNightTheme
+            initView(reset = true)
+            postEvent(EventBus.UP_CONFIG, arrayListOf(1, 2, 5, 6, 8, 9, 11))
         }
 
         //上一章

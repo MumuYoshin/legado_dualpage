@@ -99,7 +99,7 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
             binding.ivMenuMore.visible()
         }
         if (AppConfig.isComposeReaderOverlayEnabled) {
-            val isDark = AppConfig.isNightTheme
+            val isDark = AppConfig.isReaderNightTheme
             val bgColor = if (isDark) 0xF226282B.toInt() else 0xF5ECE4D6.toInt()
             val strokeColor = if (isDark) 0xFF3D3F43.toInt() else 0xFFCFC4B4.toInt()
             val fgColor = if (isDark) 0xFFD6D2CC.toInt() else 0xFF2B2621.toInt()

@@ -69,11 +69,16 @@ fun TocExpressiveBar(
         stringResource(R.string.highlight),
     )
 
+    val hubHeight = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight()
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(navPlusIme)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -88,21 +93,21 @@ fun TocExpressiveBar(
                 placeholder = stringResource(R.string.search),
                 onSearch = { onSearchQueryChange(state.searchQuery) },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+                    .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                    .fillMaxWidth(),
             )
         }
 
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp),
+                .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(io.legado.app.ui.compose.components.ExpressiveBottomHubGap),
         ) {
             val capsule: @Composable (Modifier) -> Unit = { capMod ->
                 Surface(
-                    modifier = capMod.height(56.dp),
+                    modifier = capMod.height(hubHeight),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 4.dp,
@@ -208,7 +213,7 @@ fun TocExpressiveBar(
             val searchOrb: @Composable () -> Unit = {
                 Surface(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(hubHeight)
                         .clip(CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -231,7 +236,7 @@ fun TocExpressiveBar(
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = stringResource(R.string.search),
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }

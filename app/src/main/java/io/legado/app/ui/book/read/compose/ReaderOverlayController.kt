@@ -97,7 +97,7 @@ class ReaderOverlayController(
     private var slidersDirty = false
 
     private var activeOverlay by mutableStateOf<ReaderOverlay>(ReaderOverlay.None)
-    private var isDarkTheme by mutableStateOf(AppConfig.isNightTheme)
+    private var isDarkTheme by mutableStateOf(AppConfig.isReaderNightTheme)
     private var hudState by mutableStateOf(ReaderHudUiState())
     private var typographyState by mutableStateOf(ReaderTypographyUiState())
     private var tocChapters by mutableStateOf<ImmutableList<ReaderTocItemUi>>(persistentListOf())
@@ -117,7 +117,7 @@ class ReaderOverlayController(
         hideJob = null
         tocLoadJob?.cancel()
         tocLoadJob = null
-        isDarkTheme = AppConfig.isNightTheme
+        isDarkTheme = AppConfig.isReaderNightTheme
         ensureInitialized()
         callbacks.onHideLegacyReadMenuHud()
         val wasOpen = isOverlayOpen
@@ -135,7 +135,7 @@ class ReaderOverlayController(
 
     fun refreshHudState() {
         if (!isInitialized) return
-        isDarkTheme = AppConfig.isNightTheme
+        isDarkTheme = AppConfig.isReaderNightTheme
         if (activeOverlay is ReaderOverlay.Hud) {
             hudState = captureHudState()
         } else if (activeOverlay is ReaderOverlay.SearchHud) {
@@ -295,7 +295,7 @@ class ReaderOverlayController(
             brightness = AppConfig.readBrightness,
             brightnessAuto = brightnessAuto,
             showBrightnessControl = showBrightness,
-            isNightTheme = AppConfig.isNightTheme,
+            isNightTheme = AppConfig.isReaderNightTheme,
             isAutoPage = callbacks.isAutoPageActive(),
             isReadAloudRunning = BaseReadAloudService.isRun,
             showMemo = context.getPrefBoolean(PreferKey.showBookMemo, false),
@@ -368,10 +368,19 @@ class ReaderOverlayController(
                     callbacks.onOpenReplaceRule()
                 },
                 onHudToggleNightTheme = {
-                    AppConfig.isNightTheme = !AppConfig.isNightTheme
-                    ThemeConfig.applyDayNight(context)
-                    isDarkTheme = AppConfig.isNightTheme
+                    val nextNight = !AppConfig.isReaderNightTheme
+                    AppConfig.isReaderNightTheme = nextNight
+                    if (!nextNight && ReadBookConfig.durConfig.curBgType() == 0) {
+                        val curBg = ReadBookConfig.durConfig.curBgStr()
+                        if (curBg.equals("#1B1C1E", ignoreCase = true) || curBg.equals("#000000", ignoreCase = true)) {
+                            ReadBookConfig.durConfig.setCurBg(0, "#F6F1E7")
+                            ReadBookConfig.durConfig.setCurTextColor(0xFF2B2621.toInt())
+                            ReadBookConfig.durConfig.setCurStatusIconDark(true)
+                        }
+                    }
+                    isDarkTheme = nextNight
                     hudState = captureHudState()
+                    commitChanges(arrayListOf(1, 2, 5, 6, 8, 9, 11))
                 },
                 onHudToggleBrightnessAuto = {
                     val nextAuto = !hudState.brightnessAuto
@@ -573,9 +582,16 @@ class ReaderOverlayController(
                     }
                 },
                 onApplyEyeCareSwatch = { swatch ->
+                    val bgColorInt = runCatching { android.graphics.Color.parseColor(swatch.bgHex) }
+                        .getOrDefault(0xFFF6F1E7.toInt())
+                    val isDarkSwatch = androidx.core.graphics.ColorUtils.calculateLuminance(bgColorInt) < 0.35
+                    AppConfig.isReaderNightTheme = isDarkSwatch
                     ReadBookConfig.durConfig.setCurBg(0, swatch.bgHex)
                     ReadBookConfig.durConfig.setCurTextColor(swatch.textArgb.toInt())
-                    commitChanges(arrayListOf(1, 2, 5, 6, 9, 11))
+                    ReadBookConfig.durConfig.setCurStatusIconDark(!isDarkSwatch)
+                    isDarkTheme = isDarkSwatch
+                    hudState = captureHudState()
+                    commitChanges(arrayListOf(1, 2, 5, 6, 8, 9, 11))
                 },
                 onOpenFontSelect = {
                     callbacks.onOpenFontSelect()

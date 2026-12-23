@@ -110,10 +110,14 @@ fun MyExpressiveScreen(
     }
 
     LegadoExpressiveTheme(amoledPureBlack = uiState.amoledPureBlack) {
+        val mainNavClearance = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight() + 12.dp
         ThumbFirstScaffold(
             hasActiveOverlay = activeOverlay !is MyOverlay.None,
             onDismissOverlay = { activeOverlay = MyOverlay.None },
-            bottomContentReserve = 28.dp,
+            bottomContentReserve = 96.dp,
+            bottomBar = {
+                Spacer(modifier = Modifier.height(mainNavClearance))
+            },
             overlaySlot = {
                 AnimatedContent(
                     targetState = activeOverlay,

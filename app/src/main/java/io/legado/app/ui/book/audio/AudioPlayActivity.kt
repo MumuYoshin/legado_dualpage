@@ -693,7 +693,9 @@ class AudioPlayActivity :
                     view.doOnNextLayout(::loadLyricWhenWide)
                 } else {
                     lyricViewX.loadLyric(lyricEntries)
-                    lyricViewX.visible()
+                    if (!useExpressiveUi) {
+                        lyricViewX.visible()
+                    }
                     upLyricP(AudioPlay.durChapterPos)
                 }
             }

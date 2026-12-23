@@ -211,7 +211,7 @@ fun BookshelfScreen(
         }
         val dockWidthModifier = if (isWideScreen) {
             Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
                 .fillMaxWidth()
                 .padding(horizontal = if (uiState.wideDockAlignment == WideDockAlignment.CENTER) 0.dp else 12.dp)
         } else {
@@ -382,14 +382,17 @@ fun BookshelfScreen(
                     pendingDelete = uiState.freezeDeleteSelection()
                 },
                 onExitSelectionMode = onExitSelectionMode,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding),
             )
 
             PersistentBottomCollapse(visible = isBottomChromeVisible) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                            vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+                        ),
                 ) {
                     val heroBook = uiState.continueReadingBook
                     var lastHeroBook by remember(uiState.selectedGroupId) { mutableStateOf(heroBook) }

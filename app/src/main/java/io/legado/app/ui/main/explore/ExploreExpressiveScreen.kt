@@ -119,13 +119,15 @@ internal fun ExploreExpressiveScreen(
             }
         }
 
+        val mainNavClearance = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight() + 12.dp
+
         ThumbFirstScaffold(
             hasActiveOverlay = activeOverlay != ExploreOverlayType.None,
             onDismissOverlay = {
                 activeOverlay = ExploreOverlayType.None
                 actionTargetSource = null
             },
-            bottomContentReserve = 96.dp,
+            bottomContentReserve = 176.dp,
             overlaySlot = {
                 when (activeOverlay) {
                     ExploreOverlayType.None -> Unit
@@ -178,33 +180,36 @@ internal fun ExploreExpressiveScreen(
                 }
             },
             bottomBar = {
-                ExpressiveBottomActionBar(
-                    isLeftHanded = uiState.isLeftHanded,
-                    fab = { hubHeight ->
-                        ExpressiveHubFab(
-                            icon = Icons.Rounded.FilterList,
-                            contentDescription = stringResource(R.string.group),
-                            size = hubHeight,
-                            isHighlighted = uiState.selectedGroup != null || activeOverlay == ExploreOverlayType.Groups,
-                            onClick = {
-                                activeOverlay = if (activeOverlay == ExploreOverlayType.Groups) {
-                                    ExploreOverlayType.None
-                                } else {
-                                    ExploreOverlayType.Groups
-                                }
-                            },
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ExpressiveBottomActionBar(
+                        isLeftHanded = uiState.isLeftHanded,
+                        fab = { hubHeight ->
+                            ExpressiveHubFab(
+                                icon = Icons.Rounded.FilterList,
+                                contentDescription = stringResource(R.string.group),
+                                size = hubHeight,
+                                isHighlighted = uiState.selectedGroup != null || activeOverlay == ExploreOverlayType.Groups,
+                                onClick = {
+                                    activeOverlay = if (activeOverlay == ExploreOverlayType.Groups) {
+                                        ExploreOverlayType.None
+                                    } else {
+                                        ExploreOverlayType.Groups
+                                    }
+                                },
+                            )
+                        },
+                    ) {
+                        InvertedSearchInputBar(
+                            query = uiState.searchQuery,
+                            onQueryChange = onSearchQueryChange,
+                            placeholder = uiState.selectedGroup?.let {
+                                "${stringResource(R.string.screen_find)} · $it"
+                            } ?: stringResource(R.string.screen_find),
+                            clearContentDescription = stringResource(R.string.clear),
+                            modifier = Modifier.weight(1f),
                         )
-                    },
-                ) {
-                    InvertedSearchInputBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = onSearchQueryChange,
-                        placeholder = uiState.selectedGroup?.let {
-                            "${stringResource(R.string.screen_find)} · $it"
-                        } ?: stringResource(R.string.screen_find),
-                        clearContentDescription = stringResource(R.string.clear),
-                        modifier = Modifier.weight(1f),
-                    )
+                    }
+                    Spacer(modifier = Modifier.height(mainNavClearance))
                 }
             },
         ) { contentPadding ->

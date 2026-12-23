@@ -80,7 +80,7 @@ class ClickActionConfigDialog : BaseDialogFragment(R.layout.dialog_click_action_
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 io.legado.app.ui.book.read.compose.ClickActionExpressiveOverlay(
-                    isDarkTheme = AppConfig.isNightTheme,
+                    isDarkTheme = AppConfig.isReaderNightTheme,
                     zoneLabels = expressiveZoneLabels.value,
                     onZoneClick = { index ->
                         val prefKey = zonePrefKeys.getOrNull(index) ?: return@ClickActionExpressiveOverlay

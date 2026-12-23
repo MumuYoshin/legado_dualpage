@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -35,11 +36,34 @@ import androidx.compose.ui.unit.dp
 val ExpressiveMaxOverlayWidth: Dp = 560.dp
 
 /**
+ * Canonical outer horizontal padding for all bottom floating capsule + FAB hubs.
+ */
+val ExpressiveBottomBarHorizontalPadding: Dp = 14.dp
+
+/**
+ * Canonical outer vertical padding for all bottom floating capsule + FAB hubs.
+ */
+val ExpressiveBottomBarVerticalPadding: Dp = 10.dp
+
+/**
+ * Canonical horizontal gap between the floating capsule and the circular FAB.
+ */
+val ExpressiveBottomHubGap: Dp = 10.dp
+
+/**
  * Computes the thumb-zone bottom hub height (~8% of viewport height, clamped to 56..64dp)
  * per `thumb-first-expressive-ui` Principle 2.
  */
 fun computeBottomHubHeightDp(screenHeightDp: Int): Float =
     (screenHeightDp * 0.08f).coerceIn(56f, 64f)
+
+/**
+ * Resolves the canonical bottom floating capsule height & circular FAB diameter for the current
+ * window so every screen shares identical vertical capsule height and FAB size.
+ */
+@Composable
+fun rememberExpressiveBottomHubHeight(): Dp =
+    computeBottomHubHeightDp(LocalConfiguration.current.screenHeightDp).dp
 
 /**
  * Mirrors an ordered list of horizontal capsule controls when left-handed mode is enabled
@@ -73,11 +97,12 @@ fun ThumbFirstScaffold(
     bottomBar: @Composable () -> Unit = {},
     content: @Composable BoxScope.(contentPadding: PaddingValues) -> Unit,
 ) {
+    val navPlusIme = WindowInsets.navigationBars.union(WindowInsets.ime)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomInset = navPlusIme.asPaddingValues().calculateBottomPadding()
     val contentPadding = PaddingValues(
         top = statusBarTop + if (showTopScrim) topScrimExtraFeather else 0.dp,
-        bottom = navBarBottom + bottomContentReserve,
+        bottom = bottomInset + bottomContentReserve,
     )
 
     Box(
@@ -112,8 +137,11 @@ fun ThumbFirstScaffold(
                 .align(Alignment.BottomCenter)
                 .widthIn(max = ExpressiveMaxOverlayWidth)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .windowInsetsPadding(navPlusIme)
+                .padding(
+                    horizontal = ExpressiveBottomBarHorizontalPadding,
+                    vertical = ExpressiveBottomBarVerticalPadding,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             overlaySlot()

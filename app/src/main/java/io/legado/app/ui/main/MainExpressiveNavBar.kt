@@ -40,6 +40,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding
+import io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding
+import io.legado.app.ui.compose.components.ExpressiveBottomHubGap
+import io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth
+import io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight
 import io.legado.app.ui.main.bookshelf.style3.MainTabDestination
 
 /**
@@ -62,24 +67,28 @@ fun MainExpressiveNavBar(
 ) {
     val haptic = LocalHapticFeedback.current
     val navPlusIme = WindowInsets.navigationBars.union(WindowInsets.ime)
+    val hubHeight = rememberExpressiveBottomHubHeight()
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(navPlusIme)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                horizontal = ExpressiveBottomBarHorizontalPadding,
+                vertical = ExpressiveBottomBarVerticalPadding,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp),
+                .widthIn(max = ExpressiveMaxOverlayWidth)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(ExpressiveBottomHubGap),
         ) {
             val capsule: @Composable (Modifier) -> Unit = { capsuleMod ->
                 Surface(
-                    modifier = capsuleMod.height(60.dp),
+                    modifier = capsuleMod.height(hubHeight),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 4.dp,
@@ -155,7 +164,7 @@ fun MainExpressiveNavBar(
             val searchOrb: @Composable () -> Unit = {
                 Surface(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(hubHeight)
                         .clip(CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

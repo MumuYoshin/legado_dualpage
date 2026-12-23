@@ -64,7 +64,7 @@ class ReaderMenuConfigDialog : BaseDialogFragment(R.layout.dialog_recycler_view)
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 io.legado.app.ui.book.read.compose.ReaderMenuConfigExpressiveSheet(
-                    isDarkTheme = io.legado.app.help.config.AppConfig.isNightTheme,
+                    isDarkTheme = io.legado.app.help.config.AppConfig.isReaderNightTheme,
                     items = expressiveItems.value,
                     onTogglePrimary = { key, primary ->
                         val updated = expressiveItems.value.map {

@@ -94,7 +94,7 @@ class EffectiveReplacesDialog() : BaseDialogFragment(R.layout.dialog_recycler_vi
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 io.legado.app.ui.book.read.compose.EffectiveReplacesExpressiveSheet(
-                    isDarkTheme = AppConfig.isNightTheme,
+                    isDarkTheme = AppConfig.isReaderNightTheme,
                     items = expressiveItems.value,
                     onEditItem = { item ->
                         if (item.isChineseConvert) {

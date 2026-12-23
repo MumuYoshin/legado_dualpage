@@ -145,6 +145,15 @@ class ReplaceRuleActivity : VMBaseActivity<ActivityReplaceRuleBinding, ReplaceRu
 
     private fun setupExpressiveReplaceBar() {
         binding.titleBar.visibility = View.GONE
+        binding.selectActionBar.visibility = View.GONE
+        binding.recyclerView.clipToPadding = false
+        val bottomReservePx = (96 * resources.displayMetrics.density).toInt()
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerView) { view, insets ->
+            val sysBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            view.setPadding(view.paddingLeft, sysBars.top, view.paddingRight, sysBars.bottom + bottomReservePx)
+            insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(binding.recyclerView)
         expressiveState.update {
             it.copy(
                 isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),

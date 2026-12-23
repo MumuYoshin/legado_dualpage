@@ -51,7 +51,7 @@ fun ExpressiveBottomActionBar(
     fab: (@Composable (height: Dp) -> Unit)? = null,
     capsuleContent: @Composable RowScope.() -> Unit,
 ) {
-    val hubHeight = computeBottomHubHeightDp(LocalConfiguration.current.screenHeightDp).dp
+    val hubHeight = rememberExpressiveBottomHubHeight()
 
     val capsule: @Composable (Modifier) -> Unit = { capsuleModifier ->
         Surface(
@@ -80,11 +80,11 @@ fun ExpressiveBottomActionBar(
             capsule(Modifier.fillMaxWidth())
         } else if (isLeftHanded) {
             fab(hubHeight)
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(ExpressiveBottomHubGap))
             capsule(Modifier.weight(1f))
         } else {
             capsule(Modifier.weight(1f))
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(ExpressiveBottomHubGap))
             fab(hubHeight)
         }
     }
@@ -101,7 +101,7 @@ fun ExpressiveHubFab(
     contentDescription: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 58.dp,
+    size: Dp = 64.dp,
     isBusy: Boolean = false,
     selectionCount: Int = 0,
     isHighlighted: Boolean = false,

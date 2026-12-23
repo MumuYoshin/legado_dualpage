@@ -65,7 +65,7 @@ class MoreConfigDialog : BasePrefDialogFragment() {
         val view = LinearLayout(context)
         view.orientation = LinearLayout.VERTICAL
         if (AppConfig.isComposeReaderOverlayEnabled) {
-            val isDark = AppConfig.isNightTheme
+            val isDark = AppConfig.isReaderNightTheme
             val bg = if (isDark) 0xFF202124.toInt() else 0xFFECE4D6.toInt()
             val radius = 24f * resources.displayMetrics.density
             view.background = android.graphics.drawable.GradientDrawable().apply {

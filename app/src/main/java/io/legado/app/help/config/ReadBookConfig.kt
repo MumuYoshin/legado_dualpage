@@ -1042,7 +1042,7 @@ object ReadBookConfig {
                     textColorIntEInk = color
                 }
 
-                AppConfig.isNightTheme -> {
+                AppConfig.isReaderNightTheme -> {
                     textColorNight = "#${color.hexString}"
                     textColorIntNight = color
                 }
@@ -1061,7 +1061,7 @@ object ReadBookConfig {
             }
             return when {
                 AppConfig.isEInkMode -> textColorIntEInk
-                AppConfig.isNightTheme -> textColorIntNight
+                AppConfig.isReaderNightTheme -> textColorIntNight
                 else -> textColorInt
             }
         }
@@ -1074,7 +1074,7 @@ object ReadBookConfig {
                     textAccentColorIntEInk = color
                 }
 
-                AppConfig.isNightTheme -> {
+                AppConfig.isReaderNightTheme -> {
                     textAccentColorNight = "#${color.hexString}"
                     textAccentColorIntNight = color
                 }
@@ -1093,7 +1093,7 @@ object ReadBookConfig {
             }
             return when {
                 AppConfig.isEInkMode -> textAccentColorIntEInk
-                AppConfig.isNightTheme -> textAccentColorIntNight
+                AppConfig.isReaderNightTheme -> textAccentColorIntNight
                 else -> textAccentColorInt
             }
         }
@@ -1101,7 +1101,7 @@ object ReadBookConfig {
         fun setCurStatusIconDark(isDark: Boolean) {
             when {
                 AppConfig.isEInkMode -> darkStatusIconEInk = isDark
-                AppConfig.isNightTheme -> darkStatusIconNight = isDark
+                AppConfig.isReaderNightTheme -> darkStatusIconNight = isDark
                 else -> darkStatusIcon = isDark
             }
         }
@@ -1109,7 +1109,7 @@ object ReadBookConfig {
         fun curStatusIconDark(): Boolean {
             return when {
                 AppConfig.isEInkMode -> darkStatusIconEInk
-                AppConfig.isNightTheme -> darkStatusIconNight
+                AppConfig.isReaderNightTheme -> darkStatusIconNight
                 else -> darkStatusIcon
             }
         }
@@ -1136,7 +1136,7 @@ object ReadBookConfig {
                     bgStrEInk = bg
                 }
 
-                AppConfig.isNightTheme -> {
+                AppConfig.isReaderNightTheme -> {
                     bgTypeNight = bgType
                     bgStrNight = bg
                 }
@@ -1152,7 +1152,7 @@ object ReadBookConfig {
         fun curBgStr(): String {
             return when {
                 AppConfig.isEInkMode -> bgStrEInk
-                AppConfig.isNightTheme -> bgStrNight
+                AppConfig.isReaderNightTheme -> bgStrNight
                 else -> bgStr
             }
         }
@@ -1160,7 +1160,7 @@ object ReadBookConfig {
         fun curBgType(): Int {
             return when {
                 AppConfig.isEInkMode -> bgTypeEInk
-                AppConfig.isNightTheme -> bgTypeNight
+                AppConfig.isReaderNightTheme -> bgTypeNight
                 else -> bgType
             }
         }

@@ -58,7 +58,10 @@ fun VideoPlayerExpressiveBar(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(
+                horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         ExpressiveBottomActionBar(

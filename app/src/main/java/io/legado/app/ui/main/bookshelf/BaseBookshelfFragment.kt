@@ -329,8 +329,13 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                     var notifyMain = false
                     var recreate = false
                     if (AppConfig.bookGroupStyle != spGroupStyle.selectedItemPosition) {
+                        val wasThumbFirst = AppConfig.isThumbFirstBookshelf
                         AppConfig.bookGroupStyle = spGroupStyle.selectedItemPosition
-                        notifyMain = true
+                        if (wasThumbFirst != AppConfig.isThumbFirstBookshelf) {
+                            recreate = true
+                        } else {
+                            notifyMain = true
+                        }
                     }
                     if (showBookname != rgbLayout.getCheckedIndex()) {
                         AppConfig.showBookname = rgbLayout.getCheckedIndex()

@@ -74,11 +74,16 @@ fun ReplaceRuleExpressiveBar(
 ) {
     val navPlusIme = WindowInsets.navigationBars.union(WindowInsets.ime)
 
+    val hubHeight = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight()
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(navPlusIme)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                horizontal = io.legado.app.ui.compose.components.ExpressiveBottomBarHorizontalPadding,
+                vertical = io.legado.app.ui.compose.components.ExpressiveBottomBarVerticalPadding,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -89,8 +94,8 @@ fun ReplaceRuleExpressiveBar(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+                    .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (state.groups.isNotEmpty()) {
@@ -122,14 +127,14 @@ fun ReplaceRuleExpressiveBar(
 
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp),
+                .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(io.legado.app.ui.compose.components.ExpressiveBottomHubGap),
         ) {
             val capsule: @Composable (Modifier) -> Unit = { capMod ->
                 Surface(
-                    modifier = capMod.height(54.dp),
+                    modifier = capMod.height(hubHeight),
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 4.dp,
@@ -190,7 +195,7 @@ fun ReplaceRuleExpressiveBar(
             val addFab: @Composable () -> Unit = {
                 Surface(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(hubHeight)
                         .clip(CircleShape)
                         .clickable(onClick = onAddRule),
                     shape = CircleShape,

@@ -87,13 +87,14 @@ fun BottomNavigationHub(
 ) {
     val haptic = LocalHapticFeedback.current
     val sameHue = LocalSameHueColors.current
+    val hubHeight = io.legado.app.ui.compose.components.rememberExpressiveBottomHubHeight()
     val isFabMenuOpen = activeOverlay is BookshelfOverlay.FabMenu
     val isGroupSheetOpen = activeOverlay is BookshelfOverlay.GroupSheet
     val isSearchActive = activeOverlay is BookshelfOverlay.SearchSheet || hasActiveSearchQuery
 
     val navCapsule: @Composable (Modifier) -> Unit = { capsuleModifier ->
         Surface(
-            modifier = capsuleModifier.height(60.dp),
+            modifier = capsuleModifier.height(hubHeight),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 4.dp,
@@ -208,12 +209,12 @@ fun BottomNavigationHub(
         )
 
         Box(
-            modifier = Modifier.size(60.dp),
+            modifier = Modifier.size(hubHeight),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
                 modifier = Modifier
-                    .size(56.dp)
+                    .fillMaxSize()
                     .clip(CircleShape)
                     .clickable(
                         onClick = {
@@ -259,8 +260,8 @@ fun BottomNavigationHub(
 
             if (isRefreshing) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(60.dp),
-                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.fillMaxSize(),
+                    strokeWidth = 3.dp,
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = sameHue.progressRingTrack,
                 )
@@ -271,7 +272,7 @@ fun BottomNavigationHub(
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(io.legado.app.ui.compose.components.ExpressiveBottomHubGap),
     ) {
         if (isLeftHanded) {
             fabHub()

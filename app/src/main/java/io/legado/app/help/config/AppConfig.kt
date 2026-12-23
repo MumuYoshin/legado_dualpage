@@ -209,6 +209,17 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 }
             }
         }
+
+    /**
+     * Independent reader-layer day/night state (`legado-thumb-first-spec` Section 1.2).
+     * Persisted separately from [themeMode] / [isNightTheme] so toggling reader night mode
+     * never mutates the app/system theme and vice versa.
+     */
+    var isReaderNightTheme: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readerNightTheme, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.readerNightTheme, value)
+        }
     var showBookname: Int
         get() = appCtx.getPrefInt(PreferKey.showBooknameLayout, 0)
         set(value) {
