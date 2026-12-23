@@ -44,6 +44,8 @@ class AllBookmarkActivity : VMBaseActivity<ActivityAllBookmarkBinding, AllBookma
         BookmarkAdapter(this, this)
     }
     private var useExpressiveUi: Boolean = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveBookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->

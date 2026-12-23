@@ -95,11 +95,13 @@ abstract class BaseActivity<VB : ViewBinding>(
         if (!shouldCreateContentView()) return
         setupSystemBar()
         setupPredictiveBack()
-        setContentView(binding.root)
-        upBackgroundImage()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            findViewById<TitleBar>(R.id.title_bar)
-                ?.onMultiWindowModeChanged(isInMultiWindowMode, fullScreen)
+        if (!usesComposeContentView()) {
+            setContentView(binding.root)
+            upBackgroundImage()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                findViewById<TitleBar>(R.id.title_bar)
+                    ?.onMultiWindowModeChanged(isInMultiWindowMode, fullScreen)
+            }
         }
         observeLiveBus()
         onActivityCreated(savedInstanceState)
@@ -138,6 +140,12 @@ abstract class BaseActivity<VB : ViewBinding>(
     abstract fun onActivityCreated(savedInstanceState: Bundle?)
 
     protected open fun shouldCreateContentView(): Boolean = true
+
+    /**
+     * When true, skips inflating the legacy XML [binding] and calling `setContentView(binding.root)`
+     * in [onCreate] so pure-Compose activities do not waste startup time inflating unused XML views.
+     */
+    protected open fun usesComposeContentView(): Boolean = false
 
     protected open fun shouldShowWindowBackground(): Boolean = true
 

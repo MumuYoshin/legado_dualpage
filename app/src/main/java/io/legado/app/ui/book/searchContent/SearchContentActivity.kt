@@ -70,6 +70,8 @@ class SearchContentActivity :
     private var searchGeneration = 0L
     private var initJob: Job? = null
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isComposeReaderOverlayEnabled
     private val expressiveState = MutableStateFlow(SearchContentExpressiveUiState())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {

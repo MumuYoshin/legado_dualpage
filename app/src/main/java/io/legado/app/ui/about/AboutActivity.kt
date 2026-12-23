@@ -30,6 +30,8 @@ class AboutActivity : BaseActivity<ActivityAboutBinding>() {
     override val binding by viewBinding(ActivityAboutBinding::inflate)
     private var useExpressiveUi: Boolean = false
 
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
         if (useExpressiveUi) {

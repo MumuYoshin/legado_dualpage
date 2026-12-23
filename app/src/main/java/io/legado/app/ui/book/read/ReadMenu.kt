@@ -274,6 +274,8 @@ class ReadMenu @JvmOverloads constructor(
             .create()
     }
 
+    private val brightnessController by lazy { ReaderBrightnessController({ activity }, context) }
+
     fun upBrightnessState() {
         if (brightnessAuto()) {
             binding.ivBrightnessAuto.setColorFilter(context.accentColor)
@@ -282,90 +284,19 @@ class ReadMenu @JvmOverloads constructor(
             binding.ivBrightnessAuto.setColorFilter(context.buttonDisabledColor)
             binding.seekBrightness.isEnabled = true
         }
-        setScreenBrightness(AppConfig.readBrightness.toFloat())
+        brightnessController.applyCurrentBrightness()
     }
 
-    /**
-     * 系统亮度监听，在高阳光亮度时启用
-     */
-    private var contentObserver: ContentObserver? = null
     /**
      * 设置屏幕亮度
      */
     fun setScreenBrightness(value: Float) {
-        activity?.run {
-            fun setBrightness(value: Float) {
-                val params = window.attributes
-                params.screenBrightness = value
-                window.attributes = params
-            }
-            val autoBrightness = BRIGHTNESS_OVERRIDE_NONE
-            if (brightnessAuto() || value == autoBrightness) {
-                setBrightness(autoBrightness)
-                return
-            }
-            val brightness = if (value < 1f) 0.004f else value / 255f
-            var isSunMax = false
-            if (brightness == 1f) {
-                val sysBrightness = getCurrentBrightness(context)
-                if (sysBrightness == 255) {
-                    isSunMax = true
-                }
-            }
-            if (isSunMax) {
-                contentObserver = object : ContentObserver(buildMainHandler()) {
-                    override fun onChange(selfChange: Boolean, uri: Uri?) {
-                        super.onChange(selfChange, uri)
-                        if (contentObserver == null) return
-                        if (uri == Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS)) {
-                            val sysBrightness = getCurrentBrightness(context)
-                            if (sysBrightness < 200) {
-                                setBrightness(brightness)
-                                contentObserver?.let {
-                                    context.contentResolver.unregisterContentObserver(it)
-                                }
-                                contentObserver = null
-                            } else if (sysBrightness < 255) {
-                                setBrightness(brightness)
-                            } else {
-                                setBrightness(autoBrightness)
-                            }
-                        }
-                    }
-                }
-                val brightnessUri = Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS)
-                context.contentResolver.registerContentObserver(
-                    brightnessUri,
-                    false,
-                    contentObserver!!
-                )
-                setBrightness(autoBrightness)
-            } else {
-                setBrightness(brightness)
-            }
-        }
-    }
-
-    /**
-     * 获取系统亮度值
-     */
-    private fun getCurrentBrightness(context: Context): Int {
-        return try {
-            Settings.System.getInt(
-                context.contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS
-            )
-        } catch (_: Settings.SettingNotFoundException) {
-            -1
-        }
+        brightnessController.setScreenBrightness(value)
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        contentObserver?.let {
-            context.contentResolver.unregisterContentObserver(it)
-            contentObserver = null
-        }
+        brightnessController.release()
     }
 
     fun runMenuIn(anim: Boolean = !AppConfig.isEInkMode) {

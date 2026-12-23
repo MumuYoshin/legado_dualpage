@@ -106,6 +106,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     private var showReadRecordMenuItem: MenuItem? = null
     private var isManualStopSearch = false
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveState = MutableStateFlow(SearchExpressiveUiState())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {

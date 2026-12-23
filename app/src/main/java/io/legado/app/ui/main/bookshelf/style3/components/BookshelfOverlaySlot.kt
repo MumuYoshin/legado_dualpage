@@ -499,11 +499,6 @@ private fun FabFanOutMenu(
     ) {
         FanOutMenuItem(
             icon = Icons.Rounded.Tune,
-            label = stringResource(R.string.thumb_bookshelf_config),
-            onClick = onOpenBookshelfConfig,
-        )
-        FanOutMenuItem(
-            icon = Icons.Rounded.Tune,
             label = stringResource(R.string.thumb_style_prefs),
             onClick = onOpenStylePrefs,
         )

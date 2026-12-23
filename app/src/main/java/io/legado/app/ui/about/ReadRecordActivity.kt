@@ -88,6 +88,8 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     private var booksByIdentity: Map<Pair<String, String>, Book> = emptyMap()
     private var recordsById: Map<String, ReadRecordShow> = emptyMap()
     private var useExpressiveUi: Boolean = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveState = MutableStateFlow(ReadRecordUiState())
     private val expressiveDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
     private var sortMode

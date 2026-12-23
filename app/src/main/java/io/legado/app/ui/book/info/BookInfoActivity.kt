@@ -262,6 +262,8 @@ class BookInfoActivity :
     }
 
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveState = MutableStateFlow(BookInfoExpressiveState())
 
     @SuppressLint("PrivateResource")

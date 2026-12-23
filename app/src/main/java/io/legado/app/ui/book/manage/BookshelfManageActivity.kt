@@ -101,6 +101,8 @@ class BookshelfManageActivity :
     private var books: List<Book>? = null
     private val waitDialog by lazy { WaitDialog(this) }
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveState = MutableStateFlow(BookshelfManageExpressiveUiState())
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->

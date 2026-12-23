@@ -118,7 +118,7 @@ class BookshelfFragment3() : BaseBookshelfFragment(0) {
                             composeViewModel.enterSelectionMode()
                         },
                         onOpenBookshelfConfig = {
-                            configBookshelf()
+                            composeViewModel.showOverlay(BookshelfOverlay.StylePrefsSheet)
                         },
                         onOpenStylePrefs = {
                             composeViewModel.showOverlay(BookshelfOverlay.StylePrefsSheet)

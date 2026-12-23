@@ -60,6 +60,8 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private var menuAddLoadedBooks: MenuItem? = null
     private var menuPage: MenuItem? = null
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
     private val expressiveState = MutableStateFlow(ExploreShowExpressiveUiState())
     private var latestRawBooks: List<SearchBook> = emptyList()
 

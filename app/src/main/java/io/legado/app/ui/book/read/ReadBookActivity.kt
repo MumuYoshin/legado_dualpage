@@ -252,6 +252,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 viewModel.replaceRuleChanged()
             }
         }
+    private val brightnessController by lazy { ReaderBrightnessController(this) }
+    private val searchController = ReaderSearchController()
+
     private val searchContentActivity =
         registerForActivityResult(StartActivityContract(SearchContentActivity::class.java)) {
             val data = it.data ?: return@registerForActivityResult
@@ -261,11 +264,15 @@ class ReadBookActivity : BaseReadBookActivity(),
             val searchResultList = IntentData.get<List<SearchResult>>("searchResultList$key")
             if (searchResult != null && searchResultList != null) {
                 viewModel.searchContentQuery = searchResult.query
-                binding.searchMenu.upSearchResultList(searchResultList)
+                searchController.setSearchResults(searchResultList)
+                searchController.updateIndex(index)
+                if (!AppConfig.isComposeReaderOverlayEnabled) {
+                    binding.searchMenu.upSearchResultList(searchResultList)
+                    binding.searchMenu.updateSearchResultIndex(index)
+                }
                 isShowingSearchResult = true
                 viewModel.searchResultIndex = index
-                binding.searchMenu.updateSearchResultIndex(index)
-                binding.searchMenu.selectedSearchResult?.let { currentResult ->
+                searchController.selectedSearchResult?.let { currentResult ->
                     skipToSearch(currentResult)
                     showActionMenu()
                 }
@@ -718,7 +725,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         super.onWindowFocusChanged(hasFocus)
         upSystemUiVisibility()
         if (hasFocus) {
-            binding.readMenu.upBrightnessState()
+            if (AppConfig.isComposeReaderOverlayEnabled) {
+                brightnessController.applyCurrentBrightness()
+            } else {
+                binding.readMenu.upBrightnessState()
+            }
         } else if (!menuLayoutIsVisible) {
             ReadBook.cancelPreDownloadTask()
         }
@@ -2188,9 +2199,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 override fun onToggleAutoPage() = autoPage()
                 override fun onOpenReplaceRule() = openReplaceRule()
                 override fun onSetScreenBrightness(value: Float) =
-                    binding.readMenu.setScreenBrightness(value)
+                    brightnessController.setScreenBrightness(value)
 
-                override fun onUpdateBrightnessState() = binding.readMenu.upBrightnessState()
+                override fun onUpdateBrightnessState() = brightnessController.applyCurrentBrightness()
                 override fun onSkipToChapter(index: Int) = skipToChapter(index)
                 override fun onClickReadAloud() = this@ReadBookActivity.onClickReadAloud()
                 override fun onOpenMoreSettings() = showMoreSetting()
@@ -2210,7 +2221,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 }
 
                 override fun onNavigateSearchDelta(delta: Int) {
-                    binding.searchMenu.navigateByDelta(delta)
+                    searchController.navigateByDelta(delta)?.let { (result, index) ->
+                        navigateToSearch(result, index)
+                    }
                 }
 
                 override fun onExitSearchMenu() = exitSearchMenu()
@@ -2248,10 +2261,10 @@ class ReadBookActivity : BaseReadBookActivity(),
 
                 override fun getSearchHudSnapshot(): ReaderSearchHudUiState =
                     ReaderSearchHudUiState(
-                        currentIndex = binding.searchMenu.currentResultIndex,
-                        totalResults = binding.searchMenu.searchResultCount,
+                        currentIndex = searchController.currentResultIndex,
+                        totalResults = searchController.searchResultCount,
                         chapterTitle = ReadBook.curTextChapter?.title.orEmpty(),
-                        query = binding.searchMenu.selectedSearchResult?.query.orEmpty(),
+                        query = searchController.selectedSearchResult?.query.orEmpty(),
                     )
 
                 override fun getSpeakEngineDisplayName(): String {
@@ -2367,8 +2380,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         searchJumpJob?.cancel()
         if (isShowingSearchResult) {
             isShowingSearchResult = false
-            binding.searchMenu.invalidate()
-            binding.searchMenu.invisible()
+            searchController.clear()
+            if (!AppConfig.isComposeReaderOverlayEnabled) {
+                binding.searchMenu.invalidate()
+                binding.searchMenu.invisible()
+            }
             ReadBook.clearSearchResult()
             binding.readView.cancelSelect(true)
         }
@@ -3403,6 +3419,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         startup.cancel()
         inputController.reset()
         progressCoordinator.dispose()
+        brightnessController.release()
         if (ReadBook.paragraphReaderVisibleSession == paragraphReaderSession) {
             ReadBook.paragraphReaderVisibleSession = 0L
         }
@@ -3567,7 +3584,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             readView.curPage.upSelectAble(it)
         }
         observeEvent<String>(PreferKey.showBrightnessView) {
-            readMenu.upBrightnessState()
+            if (AppConfig.isComposeReaderOverlayEnabled) {
+                brightnessController.applyCurrentBrightness()
+            } else {
+                readMenu.upBrightnessState()
+            }
         }
         observeEvent<List<SearchResult>>(EventBus.SEARCH_RESULT) {
             viewModel.searchResultList = it
