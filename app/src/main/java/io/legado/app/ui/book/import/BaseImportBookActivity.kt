@@ -64,6 +64,10 @@ abstract class BaseImportBookActivity<VM : ViewModel> :
         expressiveImportState.update { it.copy(currentPath = path) }
     }
 
+    protected fun updateExpressiveSelectionCount(count: Int) {
+        expressiveImportState.update { it.copy(selectedCount = count) }
+    }
+
     private fun setupExpressiveImportBar() {
         binding.titleBar.visibility = View.GONE
         binding.layTop.visibility = View.GONE
@@ -101,6 +105,18 @@ abstract class BaseImportBookActivity<VM : ViewModel> :
                         onSearchQueryChange = { q ->
                             expressiveImportState.update { it.copy(searchQuery = q) }
                             onSearchTextChange(q)
+                        },
+                        onAddToBookshelf = {
+                            (this@BaseImportBookActivity as? io.legado.app.ui.widget.SelectActionBar.CallBack)
+                                ?.onClickSelectBarMainAction()
+                        },
+                        onSelectAll = {
+                            (this@BaseImportBookActivity as? io.legado.app.ui.widget.SelectActionBar.CallBack)
+                                ?.selectAll(true)
+                        },
+                        onRevertSelection = {
+                            (this@BaseImportBookActivity as? io.legado.app.ui.widget.SelectActionBar.CallBack)
+                                ?.revertSelection()
                         },
                     )
                 }

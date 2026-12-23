@@ -192,6 +192,7 @@ class RemoteBookActivity : BaseImportBookActivity<RemoteBookViewModel>(),
 
     override fun upCountView() {
         binding.selectActionBar.upCountView(adapter.selected.size, adapter.checkableCount)
+        updateExpressiveSelectionCount(adapter.selected.size)
     }
 
     override fun onDialogDismiss(tag: String) {

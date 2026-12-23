@@ -43,10 +43,35 @@ import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unpublished
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.components.ExpressiveManageListScreen
+import io.legado.app.ui.compose.components.ManageListItemUi
+import io.legado.app.ui.compose.components.ManageOverlayAction
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -58,6 +83,13 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
 
     override val viewModel by viewModels<TxtTocRuleViewModel>()
     override val binding by viewBinding(ActivityTxtTocRuleBinding::inflate)
+    private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
+    private val expressiveRules = MutableStateFlow<List<TxtTocRule>>(emptyList())
+    private val expressiveSearchQuery = MutableStateFlow("")
+    private val expressiveSelectedIds = MutableStateFlow<Set<String>>(emptySet())
     private val adapter: TxtTocRuleAdapter by lazy {
         TxtTocRuleAdapter(this, this)
     }
@@ -100,10 +132,145 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveUi()
+            initData()
+            return
+        }
         initView()
         initSearchView()
         initBottomActionBar()
         initData()
+    }
+
+    private fun setupExpressiveUi() {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
+        setContentView(
+            ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val rules by expressiveRules.collectAsStateWithLifecycle()
+                    val query by expressiveSearchQuery.collectAsStateWithLifecycle()
+                    val selectedIds by expressiveSelectedIds.collectAsStateWithLifecycle()
+                    val filtered = rules.filterByKeyword(query)
+                    val uiItems = filtered.map { rule ->
+                        ManageListItemUi(
+                            id = rule.id.toString(),
+                            title = rule.name,
+                            subtitle = rule.example?.takeIf { it.isNotBlank() } ?: rule.rule,
+                            enabled = rule.enable,
+                        )
+                    }
+                    val ruleById = filtered.associateBy { it.id.toString() }
+                    val selectedRules = { filtered.filter { it.id.toString() in selectedIds } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        ExpressiveManageListScreen(
+                            title = getString(R.string.txt_toc_rule),
+                            items = uiItems,
+                            selectedIds = selectedIds,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = query,
+                            onSearchQueryChange = { q ->
+                                expressiveSearchQuery.value = q
+                                expressiveSelectedIds.value = emptySet()
+                            },
+                            onBack = { finish() },
+                            onAddClick = { showDialogFragment(TxtTocRuleEditDialog()) },
+                            onItemClick = { item -> ruleById[item.id]?.let(::edit) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedIds.update { cur ->
+                                    if (id in cur) cur - id else cur + id
+                                }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedIds.value = filtered.map { it.id.toString() }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = filtered.map { it.id.toString() }.toSet()
+                                expressiveSelectedIds.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedIds.value = emptySet() },
+                            onToggleEnabled = { item, checked ->
+                                ruleById[item.id]?.let { rule ->
+                                    viewModel.update(rule.copy(enable = checked))
+                                }
+                            },
+                            onEditItem = { item -> ruleById[item.id]?.let(::edit) },
+                            itemMenuActions = listOf(
+                                ManageOverlayAction("top", getString(R.string.to_top), Icons.Rounded.VerticalAlignTop),
+                                ManageOverlayAction("bottom", getString(R.string.to_bottom), Icons.Rounded.VerticalAlignBottom),
+                                ManageOverlayAction("delete", getString(R.string.delete), Icons.Rounded.DeleteOutline, isDestructive = true),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val rule = ruleById[item.id] ?: return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "top" -> viewModel.toTop(rule)
+                                    "bottom" -> viewModel.toBottom(rule)
+                                    "delete" -> del(rule)
+                                }
+                            },
+                            moreActions = listOf(
+                                ManageOverlayAction("import_local", getString(R.string.import_local), Icons.Rounded.FileOpen),
+                                ManageOverlayAction("import_online", getString(R.string.import_on_line), Icons.Rounded.CloudDownload),
+                                ManageOverlayAction("import_qr", getString(R.string.import_by_qr_code), Icons.Rounded.QrCodeScanner),
+                                ManageOverlayAction("import_default", getString(R.string.import_default_rule), Icons.Rounded.Restore),
+                                ManageOverlayAction("help", getString(R.string.help), Icons.AutoMirrored.Rounded.HelpOutline),
+                            ),
+                            onMoreAction = { actionId ->
+                                when (actionId) {
+                                    "import_local" -> importDoc.launch {
+                                        mode = HandleFileContract.FILE
+                                        allowExtensions = arrayOf("txt", "json")
+                                    }
+                                    "import_online" -> showImportDialog()
+                                    "import_qr" -> qrCodeResult.launch()
+                                    "import_default" -> viewModel.importDefault()
+                                    "help" -> showHelp("txtTocRuleHelp")
+                                }
+                            },
+                            batchActions = listOf(
+                                ManageOverlayAction("enable", getString(R.string.enable_selection), Icons.Rounded.CheckCircleOutline),
+                                ManageOverlayAction("disable", getString(R.string.disable_selection), Icons.Rounded.Unpublished),
+                                ManageOverlayAction("share", getString(R.string.share_selected_source), Icons.Rounded.Share),
+                                ManageOverlayAction("export", getString(R.string.export_selection), Icons.Rounded.Download),
+                            ),
+                            onBatchAction = { actionId ->
+                                val picked = selectedRules()
+                                if (picked.isEmpty()) return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "enable" -> viewModel.enableSelection(*picked.toTypedArray())
+                                    "disable" -> viewModel.disableSelection(*picked.toTypedArray())
+                                    "share" -> shareRules(picked)
+                                    "export" -> exportResult.launch {
+                                        mode = HandleFileContract.EXPORT
+                                        fileData = HandleFileContract.FileData(
+                                            "exportTxtTocRule.json",
+                                            GSON.toJson(picked).toByteArray(),
+                                            "application/json",
+                                        )
+                                    }
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedRules()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
+                                        yesButton {
+                                            viewModel.del(*picked.toTypedArray())
+                                            expressiveSelectedIds.value = emptySet()
+                                        }
+                                        noButton()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
     }
 
     private fun initView() = binding.run {
@@ -152,7 +319,11 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
                 AppLog.put("TXT目录规则界面获取数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect { tocRules ->
                 allRules = tocRules
-                updateAdapter()
+                if (useExpressiveUi) {
+                    expressiveRules.value = tocRules
+                } else {
+                    updateAdapter()
+                }
             }
         }
     }
@@ -164,15 +335,20 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
 
     override fun onResume() {
         super.onResume()
-        adapter.upResumed(true)
+        if (!useExpressiveUi) {
+            adapter.upResumed(true)
+        }
     }
 
     override fun onPause() {
-        adapter.upResumed(false)
+        if (!useExpressiveUi) {
+            adapter.upResumed(false)
+        }
         super.onPause()
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.txt_toc_rule, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -316,7 +492,10 @@ class TxtTocRuleActivity : VMBaseActivity<ActivityTxtTocRuleBinding, TxtTocRuleV
     }
 
     private fun shareSelection() {
-        val rules = adapter.selection.toList()
+        shareRules(adapter.selection.toList())
+    }
+
+    private fun shareRules(rules: List<TxtTocRule>) {
         if (rules.isEmpty()) return
         viewModel.execute(scope = lifecycleScope) {
             File.createTempFile("txtTocRule_", ".json", cacheDir).apply {

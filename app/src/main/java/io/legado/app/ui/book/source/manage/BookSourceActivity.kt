@@ -1,5 +1,19 @@
 package io.legado.app.ui.book.source.manage
 
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Unpublished
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.Menu
@@ -183,21 +197,48 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
     private val expressiveState = MutableStateFlow(BookSourceExpressiveState())
+    private val expressiveSources = MutableStateFlow<List<BookSourcePart>>(emptyList())
+    private val expressiveSelectedUrls = MutableStateFlow<Set<String>>(emptySet())
+    private val expressiveBookshelfCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        val savedSearch = savedInstanceState?.getString("sourceSearch")
+        checkStatusFilter = if (showCheckStatus) {
+            savedInstanceState?.getInt("checkStatusFilter")
+                ?.coerceIn(0, checkStatuses.lastIndex) ?: 0
+        } else 0
+
+        if (useExpressiveUi) {
+            setupExpressiveUi(savedSearch.orEmpty())
+            upBookSource(savedSearch)
+            initLiveDataGroup()
+            lifecycleScope.launch {
+                appDb.bookDao.flowBookshelfSourceOrigins()
+                    .map { origins -> origins.groupingBy { it }.eachCount() }
+                    .distinctUntilChanged()
+                    .flowOn(IO)
+                    .flowWithLifecycle(lifecycle)
+                    .catch { AppLog.put("更新书源书架引用数出错", it) }
+                    .collect { expressiveBookshelfCounts.value = it }
+            }
+            resumeCheckSource()
+            if (!LocalConfig.bookSourcesHelpVersionIsLast) {
+                showHelp("SourceMBookHelp")
+            }
+            return
+        }
+
         binding.checkStatusFilter.visibility = if (showCheckStatus) View.VISIBLE else View.GONE
         adapter.showCheckStatus = showCheckStatus
         adapter.showBookshelfCount = showBookshelfCount
         initRecyclerView()
         initSearchView()
-        val savedSearch = savedInstanceState?.getString("sourceSearch")
         savedSearch?.let { searchView.setQuery(it, false) }
-        checkStatusFilter = if (showCheckStatus) {
-            savedInstanceState?.getInt("checkStatusFilter")
-                ?.coerceIn(0, checkStatuses.lastIndex) ?: 0
-        } else 0
         binding.checkStatusFilter.setSelection(checkStatusFilter)
         binding.checkStatusFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -220,173 +261,271 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         }
         initSelectActionBar()
         resumeCheckSource()
-        if (useExpressiveUi) {
-            setupExpressiveBookSourceBar(savedSearch.orEmpty())
-        }
         if (!LocalConfig.bookSourcesHelpVersionIsLast) {
             showHelp("SourceMBookHelp")
         }
     }
 
-    private fun setupExpressiveBookSourceBar(initialQuery: String) {
-        binding.titleBar.visibility = View.GONE
-        binding.selectActionBar.visibility = View.GONE
-        binding.recyclerView.clipToPadding = false
-        val bottomReservePx = (96 * resources.displayMetrics.density).toInt()
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerView) { view, insets ->
-            val sysBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            view.setPadding(
-                view.paddingLeft,
-                sysBars.top,
-                view.paddingRight,
-                sysBars.bottom + bottomReservePx,
-            )
-            insets
-        }
-        androidx.core.view.ViewCompat.requestApplyInsets(binding.recyclerView)
+    private fun setupExpressiveUi(initialQuery: String) {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
         expressiveState.update {
             it.copy(
                 searchQuery = initialQuery,
                 groups = groups.toList(),
-                selectedCount = adapter.selection.size,
-                totalCount = adapter.itemCount,
                 isCheckingSources = checkSourceUiSessionId != null,
-                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
-                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
+                isLeftHanded = isLeftHanded,
+                amoledPureBlack = amoledPureBlack,
             )
         }
-        onBackPressedDispatcher.addCallback(this) {
-            val current = expressiveState.value
-            when {
-                current.hasActiveOverlay -> expressiveState.update {
-                    it.copy(activeOverlay = BookSourceOverlaySlot.NONE)
-                }
-                current.isSearchExpanded -> expressiveState.update {
-                    it.copy(isSearchExpanded = false)
-                }
-                adapter.selection.isNotEmpty() -> adapter.clearSelection()
-                current.searchQuery.isNotEmpty() -> {
-                    expressiveState.update { it.copy(searchQuery = "") }
-                    searchView.setQuery("", false)
-                    upBookSource("")
-                }
-                else -> finish()
-            }
-        }
-        val actions = BookSourceExpressiveActions(
-            onBack = { onBackPressedDispatcher.onBackPressed() },
-            onToggleSearch = {
-                expressiveState.update {
-                    it.copy(
-                        isSearchExpanded = !it.isSearchExpanded,
-                        activeOverlay = BookSourceOverlaySlot.NONE,
-                    )
-                }
-            },
-            onSearchQueryChange = { query ->
-                expressiveState.update { it.copy(searchQuery = query) }
-                searchView.setQuery(query, false)
-                upBookSource(query)
-            },
-            onToggleOverlay = { slot ->
-                expressiveState.update {
-                    BookSourceExpressiveReducer.toggleOverlay(it.copy(isSearchExpanded = false), slot)
-                }
-            },
-            onDismissOverlay = {
-                expressiveState.update { it.copy(activeOverlay = BookSourceOverlaySlot.NONE) }
-            },
-            onSelectGroup = { group ->
-                val next = BookSourceExpressiveReducer.selectGroupFilter(expressiveState.value, group)
-                expressiveState.value = next
-                searchView.setQuery(next.searchQuery, false)
-                upBookSource(next.searchQuery)
-            },
-            onFabClick = {
-                val targetSlot = if (adapter.selection.isNotEmpty()) {
-                    BookSourceOverlaySlot.BATCH_ACTIONS
-                } else {
-                    BookSourceOverlaySlot.ADD_MENU
-                }
-                expressiveState.update {
-                    BookSourceExpressiveReducer.toggleOverlay(it.copy(isSearchExpanded = false), targetSlot)
-                }
-            },
-            onAddBookSource = { startActivity<BookSourceEditActivity>() },
-            onAddJsSource = { startActivity<JsSourceEditActivity>() },
-            onImportLocal = {
-                importDoc.launch {
-                    mode = HandleFileContract.FILE
-                    allowExtensions = arrayOf("txt", "json", "js")
-                }
-            },
-            onImportOnline = { showImportDialog() },
-            onImportQr = { qrResult.launch() },
-            onOpenGroupManage = { showDialogFragment<GroupManageDialog>() },
-            onSelectAll = { adapter.selectAll() },
-            onRevertSelection = { adapter.revertSelection() },
-            onCheckSelected = { checkSource() },
-            onEnableSelected = { viewModel.enableSelection(adapter.selection) },
-            onDisableSelected = { viewModel.disableSelection(adapter.selection) },
-            onAddSelectedToGroup = { selectionAddToGroups() },
-            onRemoveSelectedFromGroup = { selectionRemoveFromGroups() },
-            onExportSelected = {
-                viewModel.saveToFile(
-                    adapter,
-                    searchView.query?.toString(),
-                    sortAscending,
-                    sort,
-                ) { file, name ->
-                    exportDir.launch {
-                        mode = HandleFileContract.EXPORT
-                        val isJs = file.name.endsWith(".js")
-                        fileData = HandleFileContract.FileData(
-                            name,
-                            file,
-                            if (isJs) "text/javascript" else "application/json",
+        setContentView(
+            androidx.compose.ui.platform.ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val state by expressiveState.collectAsStateWithLifecycle()
+                    val sources by expressiveSources.collectAsStateWithLifecycle()
+                    val selectedUrls by expressiveSelectedUrls.collectAsStateWithLifecycle()
+                    val shelfCounts by expressiveBookshelfCounts.collectAsStateWithLifecycle()
+                    val uiItems = sources.map { src ->
+                        val count = if (showBookshelfCount) shelfCounts[src.bookSourceUrl] ?: 0 else 0
+                        val dotColor = if (showCheckStatus && src.checkStatus.isNotBlank()) {
+                            when (src.checkStatus.lowercase()) {
+                                "ok", "valid", "success", "normal" -> androidx.compose.ui.graphics.Color(0xFF4CAF50)
+                                "error", "invalid", "fail", "timeout" -> androidx.compose.ui.graphics.Color(0xFFF44336)
+                                else -> androidx.compose.ui.graphics.Color(0xFFFFC107)
+                            }
+                        } else null
+                        io.legado.app.ui.compose.components.ManageListItemUi(
+                            id = src.bookSourceUrl,
+                            title = src.bookSourceName,
+                            subtitle = src.bookSourceGroup?.takeIf { it.isNotBlank() } ?: src.bookSourceUrl,
+                            badge = if (count > 0) "${count}" else "",
+                            statusDotColor = dotColor,
+                            enabled = src.enabled,
+                        )
+                    }
+                    val sourceByUrl = sources.associateBy { it.bookSourceUrl }
+                    val selectedSources = { sources.filter { it.bookSourceUrl in selectedUrls } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        io.legado.app.ui.compose.components.ExpressiveManageListScreen(
+                            title = getString(R.string.book_source),
+                            items = uiItems,
+                            selectedIds = selectedUrls,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = state.searchQuery,
+                            searchPlaceholder = getString(R.string.search_book_source),
+                            onSearchQueryChange = { q ->
+                                expressiveState.update { it.copy(searchQuery = q) }
+                                expressiveSelectedUrls.value = emptySet()
+                                upBookSource(q)
+                            },
+                            groups = state.groups,
+                            selectedGroup = state.searchQuery
+                                .takeIf { it.startsWith("group:") }
+                                ?.substringAfter("group:")
+                                .orEmpty(),
+                            onSelectGroup = { g ->
+                                val next = BookSourceExpressiveReducer.selectGroupFilter(
+                                    expressiveState.value,
+                                    g.takeIf { it.isNotBlank() },
+                                )
+                                expressiveState.value = next
+                                expressiveSelectedUrls.value = emptySet()
+                                upBookSource(next.searchQuery)
+                            },
+                            isBusy = state.isCheckingSources,
+                            onBack = { finish() },
+                            onAddClick = { startActivity<BookSourceEditActivity>() },
+                            onItemClick = { item -> sourceByUrl[item.id]?.let(::edit) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedUrls.update { cur -> if (id in cur) cur - id else cur + id }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedUrls.value = sources.map { it.bookSourceUrl }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = sources.map { it.bookSourceUrl }.toSet()
+                                expressiveSelectedUrls.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedUrls.value = emptySet() },
+                            onToggleEnabled = { item, checked ->
+                                sourceByUrl[item.id]?.let { enable(checked, it) }
+                            },
+                            onEditItem = { item -> sourceByUrl[item.id]?.let(::edit) },
+                            itemMenuActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "debug",
+                                    getString(R.string.debug_source),
+                                    androidx.compose.material.icons.Icons.Rounded.BugReport,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "delete",
+                                    getString(R.string.delete),
+                                    androidx.compose.material.icons.Icons.Rounded.DeleteOutline,
+                                    isDestructive = true,
+                                ),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val src = sourceByUrl[item.id] ?: return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "debug" -> debug(src)
+                                    "top" -> toTop(src)
+                                    "bottom" -> toBottom(src)
+                                    "delete" -> del(src)
+                                }
+                            },
+                            moreActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "add_js",
+                                    getString(R.string.js_source_new),
+                                    androidx.compose.material.icons.Icons.Rounded.Code,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "group_manage",
+                                    getString(R.string.group_manage),
+                                    androidx.compose.material.icons.Icons.Rounded.FolderOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_local",
+                                    getString(R.string.import_local),
+                                    androidx.compose.material.icons.Icons.Rounded.FileOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_online",
+                                    getString(R.string.import_on_line),
+                                    androidx.compose.material.icons.Icons.Rounded.CloudDownload,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_qr",
+                                    getString(R.string.import_by_qr_code),
+                                    androidx.compose.material.icons.Icons.Rounded.QrCodeScanner,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "check_config",
+                                    getString(R.string.check_source_config),
+                                    androidx.compose.material.icons.Icons.Rounded.FactCheck,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "help",
+                                    getString(R.string.help),
+                                    androidx.compose.material.icons.Icons.AutoMirrored.Rounded.HelpOutline,
+                                ),
+                            ),
+                            onMoreAction = { actionId ->
+                                when (actionId) {
+                                    "add_js" -> startActivity<JsSourceEditActivity>()
+                                    "group_manage" -> showDialogFragment<GroupManageDialog>()
+                                    "import_local" -> importDoc.launch {
+                                        mode = HandleFileContract.FILE
+                                        allowExtensions = arrayOf("txt", "json", "js")
+                                    }
+                                    "import_online" -> showImportDialog()
+                                    "import_qr" -> qrResult.launch()
+                                    "check_config" -> showDialogFragment<CheckSourceConfig>()
+                                    "help" -> showHelp("SourceMBookHelp")
+                                }
+                            },
+                            batchActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "enable",
+                                    getString(R.string.enable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.CheckCircleOutline,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "disable",
+                                    getString(R.string.disable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Unpublished,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "check",
+                                    getString(R.string.check_source_item),
+                                    androidx.compose.material.icons.Icons.Rounded.FactCheck,
+                                ),
+                            ),
+                            onBatchAction = { actionId ->
+                                val picked = selectedSources()
+                                if (picked.isEmpty()) return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "enable" -> viewModel.enableSelection(picked)
+                                    "disable" -> viewModel.disableSelection(picked)
+                                    "top" -> viewModel.topSource(*picked.toTypedArray())
+                                    "bottom" -> viewModel.bottomSource(*picked.toTypedArray())
+                                    "check" -> {
+                                        val checkSessionId = Debug.tryStartCheckSession()
+                                        if (checkSessionId != null) {
+                                            keepScreenOn(true)
+                                            lifecycleScope.launch {
+                                                try {
+                                                    CheckSource.start(this@BookSourceActivity, picked, checkSessionId)
+                                                    checkSourceUiSessionId = checkSessionId
+                                                    startCheckMessageRefreshJob()
+                                                } catch (error: Exception) {
+                                                    keepScreenOn(false)
+                                                    toastOnUi(error.localizedMessage ?: "无法启动书源检验")
+                                                }
+                                            }
+                                            expressiveSelectedUrls.value = emptySet()
+                                        }
+                                    }
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedSources()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
+                                        yesButton {
+                                            viewModel.del(picked)
+                                            expressiveSelectedUrls.value = emptySet()
+                                        }
+                                        noButton()
+                                    }
+                                }
+                            },
                         )
                     }
                 }
             },
-            onShareSelected = {
-                viewModel.saveToFile(
-                    adapter,
-                    searchView.query?.toString(),
-                    sortAscending,
-                    sort,
-                ) { file, _ ->
-                    share(file, if (file.name.endsWith(".js")) "text/javascript" else "text/*")
-                }
-            },
-            onDeleteSelected = { onClickSelectBarMainAction() },
         )
-        binding.expressiveBookSourceBar.visibility = View.VISIBLE
-        binding.expressiveBookSourceBar.apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val state by expressiveState.collectAsStateWithLifecycle()
-                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
-                    BookSourceExpressiveBar(
-                        state = state,
-                        actions = actions,
-                    )
-                }
-            }
-        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("checkStatusFilter", checkStatusFilter)
-        outState.putString("sourceSearch", searchView.query?.toString())
+        outState.putString(
+            "sourceSearch",
+            if (useExpressiveUi) expressiveState.value.searchQuery else searchView.query?.toString(),
+        )
         super.onSaveInstanceState(outState)
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.book_source, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menu.findItem(R.id.menu_show_source_check_status).isChecked = showCheckStatus
         menu.findItem(R.id.menu_show_source_bookshelf_count).isChecked = showBookshelfCount
         menu.findItem(R.id.menu_block_source_navigation).isChecked = AppConfig.blockSourceNavigation
@@ -638,9 +777,13 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             }.flowWithLifecycle(lifecycle).catch {
                 AppLog.put("书源界面更新书源出错", it)
             }.flowOn(IO).conflate().collect { data ->
-                adapter.setItems(data, adapter.diffItemCallback, !Debug.isChecking)
-                itemTouchCallback.isCanDrag =
-                    sort == BookSourceSort.Default && !groupSourcesByDomain
+                if (useExpressiveUi) {
+                    expressiveSources.value = data
+                } else {
+                    adapter.setItems(data, adapter.diffItemCallback, !Debug.isChecking)
+                    itemTouchCallback.isCanDrag =
+                        sort == BookSourceSort.Default && !groupSourcesByDomain
+                }
                 delay(500)
             }
         }
@@ -648,11 +791,15 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
 
     override fun onResume() {
         super.onResume()
-        adapter.upResumed(true)
+        if (!useExpressiveUi) {
+            adapter.upResumed(true)
+        }
     }
 
     override fun onPause() {
-        adapter.upResumed(false)
+        if (!useExpressiveUi) {
+            adapter.upResumed(false)
+        }
         super.onPause()
     }
 
@@ -969,22 +1116,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
     }
 
     override fun upCountView() {
+        if (useExpressiveUi) return
         binding.selectActionBar
             .upCountView(adapter.selection.size, adapter.itemCount)
-        if (useExpressiveUi) {
-            val selectedCount = adapter.selection.size
-            expressiveState.update { state ->
-                state.copy(
-                    selectedCount = selectedCount,
-                    totalCount = adapter.itemCount,
-                    activeOverlay = if (selectedCount == 0 && state.activeOverlay == BookSourceOverlaySlot.BATCH_ACTIONS) {
-                        BookSourceOverlaySlot.NONE
-                    } else {
-                        state.activeOverlay
-                    },
-                )
-            }
-        }
     }
 
     override fun getSourceHost(origin: String): String {
@@ -1024,7 +1158,9 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
         viewModel.move(sourceUrl, targetUrl, if (sortAscending) after else !after, onFinally)
     }
 
-    override fun reload() = upBookSource(searchView.query.toString())
+    override fun reload() = upBookSource(
+        if (useExpressiveUi) expressiveState.value.searchQuery else searchView.query.toString()
+    )
 
     override fun enable(enable: Boolean, bookSource: BookSourcePart) {
         viewModel.enable(enable, listOf(bookSource))

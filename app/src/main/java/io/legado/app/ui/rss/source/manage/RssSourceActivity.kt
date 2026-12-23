@@ -1,5 +1,19 @@
 package io.legado.app.ui.rss.source.manage
 
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unpublished
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.Menu
@@ -114,66 +128,242 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
     }
 
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
     private val expressiveState = MutableStateFlow(RssSourceExpressiveState())
+    private val expressiveSources = MutableStateFlow<List<RssSource>>(emptyList())
+    private val expressiveGroups = MutableStateFlow<List<String>>(emptyList())
+    private val expressiveSelectedGroup = MutableStateFlow("")
+    private val expressiveSelectedUrls = MutableStateFlow<Set<String>>(emptySet())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveUi()
+            initGroupFlow()
+            upSourceFlow()
+            return
+        }
         initRecyclerView()
         initSearchView()
         initGroupFlow()
         upSourceFlow()
         initSelectActionBar()
-        if (useExpressiveUi) {
-            setupExpressiveRssSourceBar()
-        }
     }
 
-    private fun setupExpressiveRssSourceBar() {
-        binding.titleBar.visibility = View.GONE
-        binding.selectActionBar.visibility = View.GONE
-        binding.recyclerView.clipToPadding = false
-        val bottomReservePx = (96 * resources.displayMetrics.density).toInt()
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerView) { view, insets ->
-            val sysBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            view.setPadding(view.paddingLeft, sysBars.top, view.paddingRight, sysBars.bottom + bottomReservePx)
-            insets
-        }
-        androidx.core.view.ViewCompat.requestApplyInsets(binding.recyclerView)
-        expressiveState.update {
-            it.copy(
-                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
-                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
-            )
-        }
-        binding.expressiveRssSourceBar.visibility = View.VISIBLE
-        binding.expressiveRssSourceBar.apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val state by expressiveState.collectAsStateWithLifecycle()
-                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
-                    RssSourceExpressiveBar(
-                        state = state,
-                        onBack = { finish() },
-                        onToggleSearch = {
-                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
-                        },
-                        onSearchQueryChange = { q ->
-                            expressiveState.update { it.copy(searchQuery = q) }
-                            upSourceFlow(q)
-                        },
-                        onAddSource = { startActivity<RssSourceEditActivity>() },
-                    )
+    private fun setupExpressiveUi() {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
+        setContentView(
+            androidx.compose.ui.platform.ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val state by expressiveState.collectAsStateWithLifecycle()
+                    val sources by expressiveSources.collectAsStateWithLifecycle()
+                    val groupsList by expressiveGroups.collectAsStateWithLifecycle()
+                    val selectedGroup by expressiveSelectedGroup.collectAsStateWithLifecycle()
+                    val selectedUrls by expressiveSelectedUrls.collectAsStateWithLifecycle()
+                    val uiItems = sources.map { src ->
+                        io.legado.app.ui.compose.components.ManageListItemUi(
+                            id = src.sourceUrl,
+                            title = src.sourceName,
+                            subtitle = src.sourceGroup?.takeIf { it.isNotBlank() } ?: src.sourceUrl,
+                            enabled = src.enabled,
+                        )
+                    }
+                    val sourceByUrl = sources.associateBy { it.sourceUrl }
+                    val selectedSources = { sources.filter { it.sourceUrl in selectedUrls } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        io.legado.app.ui.compose.components.ExpressiveManageListScreen(
+                            title = getString(R.string.rss_source),
+                            items = uiItems,
+                            selectedIds = selectedUrls,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = state.searchQuery,
+                            onSearchQueryChange = { q ->
+                                expressiveState.update { it.copy(searchQuery = q) }
+                                expressiveSelectedUrls.value = emptySet()
+                                val key = when {
+                                    q.isNotBlank() -> q
+                                    selectedGroup.isNotBlank() -> "group:$selectedGroup"
+                                    else -> ""
+                                }
+                                upSourceFlow(key)
+                            },
+                            groups = groupsList,
+                            selectedGroup = selectedGroup,
+                            onSelectGroup = { g ->
+                                expressiveSelectedGroup.value = g
+                                expressiveSelectedUrls.value = emptySet()
+                                upSourceFlow(if (g.isNotBlank()) "group:$g" else state.searchQuery)
+                            },
+                            onBack = { finish() },
+                            onAddClick = { startActivity<RssSourceEditActivity>() },
+                            onItemClick = { item -> sourceByUrl[item.id]?.let(::edit) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedUrls.update { cur -> if (id in cur) cur - id else cur + id }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedUrls.value = sources.map { it.sourceUrl }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = sources.map { it.sourceUrl }.toSet()
+                                expressiveSelectedUrls.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedUrls.value = emptySet() },
+                            onToggleEnabled = { item, checked ->
+                                sourceByUrl[item.id]?.let { enable(checked, it) }
+                            },
+                            onEditItem = { item -> sourceByUrl[item.id]?.let(::edit) },
+                            itemMenuActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "delete",
+                                    getString(R.string.delete),
+                                    androidx.compose.material.icons.Icons.Rounded.DeleteOutline,
+                                    isDestructive = true,
+                                ),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val src = sourceByUrl[item.id] ?: return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "top" -> toTop(src)
+                                    "bottom" -> toBottom(src)
+                                    "delete" -> del(src)
+                                }
+                            },
+                            moreActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "group_manage",
+                                    getString(R.string.group_manage),
+                                    androidx.compose.material.icons.Icons.Rounded.FolderOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_local",
+                                    getString(R.string.import_local),
+                                    androidx.compose.material.icons.Icons.Rounded.FileOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_online",
+                                    getString(R.string.import_on_line),
+                                    androidx.compose.material.icons.Icons.Rounded.CloudDownload,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_qr",
+                                    getString(R.string.import_by_qr_code),
+                                    androidx.compose.material.icons.Icons.Rounded.QrCodeScanner,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_default",
+                                    getString(R.string.import_default_rule),
+                                    androidx.compose.material.icons.Icons.Rounded.Restore,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "help",
+                                    getString(R.string.help),
+                                    androidx.compose.material.icons.Icons.AutoMirrored.Rounded.HelpOutline,
+                                ),
+                            ),
+                            onMoreAction = { actionId ->
+                                when (actionId) {
+                                    "group_manage" -> showDialogFragment<GroupManageDialog>()
+                                    "import_local" -> importDoc.launch {
+                                        mode = HandleFileContract.FILE
+                                        allowExtensions = arrayOf("txt", "json")
+                                    }
+                                    "import_online" -> showImportDialog()
+                                    "import_qr" -> qrCodeResult.launch()
+                                    "import_default" -> viewModel.importDefault()
+                                    "help" -> showHelp("SourceMRssHelp")
+                                }
+                            },
+                            batchActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "enable",
+                                    getString(R.string.enable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.CheckCircleOutline,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "disable",
+                                    getString(R.string.disable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Unpublished,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "share",
+                                    getString(R.string.share_selected_source),
+                                    androidx.compose.material.icons.Icons.Rounded.Share,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "export",
+                                    getString(R.string.export_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Download,
+                                ),
+                            ),
+                            onBatchAction = { actionId ->
+                                val picked = selectedSources()
+                                if (picked.isEmpty()) return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "enable" -> viewModel.enableSelection(picked)
+                                    "disable" -> viewModel.disableSelection(picked)
+                                    "top" -> viewModel.topSource(*picked.toTypedArray())
+                                    "bottom" -> viewModel.bottomSource(*picked.toTypedArray())
+                                    "share" -> viewModel.saveToFile(picked) { file, _ -> share(file) }
+                                    "export" -> viewModel.saveToFile(picked) { file, name ->
+                                        exportResult.launch {
+                                            mode = HandleFileContract.EXPORT
+                                            fileData = HandleFileContract.FileData(name, file, "application/json")
+                                        }
+                                    }
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedSources()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
+                                        yesButton {
+                                            viewModel.del(*picked.toTypedArray())
+                                            expressiveSelectedUrls.value = emptySet()
+                                        }
+                                        noButton()
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-            }
-        }
+            },
+        )
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.rss_source, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         groupMenu = menu.findItem(R.id.menu_group)?.subMenu
         upGroupMenu()
         return super.onPrepareOptionsMenu(menu)
@@ -287,7 +477,10 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
             appDb.rssSourceDao.flowGroups().conflate().collect {
                 groups.clear()
                 groups.addAll(it)
-                upGroupMenu()
+                expressiveGroups.value = it.toList()
+                if (!useExpressiveUi) {
+                    upGroupMenu()
+                }
             }
         }
     }
@@ -397,7 +590,11 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
             }.catch {
                 AppLog.put("订阅源管理界面更新数据出错", it)
             }.flowOn(IO).conflate().collect {
-                adapter.setItems(it, adapter.diffItemCallback)
+                if (useExpressiveUi) {
+                    expressiveSources.value = it
+                } else {
+                    adapter.setItems(it, adapter.diffItemCallback)
+                }
                 delay(100)
             }
         }
@@ -405,19 +602,25 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
 
     override fun onResume() {
         super.onResume()
-        adapter.upResumed(true)
+        if (!useExpressiveUi) {
+            adapter.upResumed(true)
+        }
     }
 
     override fun onPause() {
-        adapter.upResumed(false)
+        if (!useExpressiveUi) {
+            adapter.upResumed(false)
+        }
         super.onPause()
     }
 
     override fun upCountView() {
-        binding.selectActionBar.upCountView(
-            adapter.selection.size,
-            adapter.itemCount
-        )
+        if (!useExpressiveUi) {
+            binding.selectActionBar.upCountView(
+                adapter.selection.size,
+                adapter.itemCount
+            )
+        }
     }
 
     @SuppressLint("InflateParams")
@@ -485,6 +688,12 @@ class RssSourceActivity : VMBaseActivity<ActivityRssSourceBinding, RssSourceView
         viewModel.move(sourceUrl, targetUrl, after, onFinally)
     }
 
-    override fun reload() = upSourceFlow(binding.titleBar.findViewById<SearchView>(R.id.search_view).query.toString())
+    override fun reload() = upSourceFlow(
+        if (useExpressiveUi) {
+            expressiveState.value.searchQuery
+        } else {
+            binding.titleBar.findViewById<SearchView>(R.id.search_view).query.toString()
+        }
+    )
 
 }

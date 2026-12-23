@@ -44,6 +44,7 @@ data class ImportBookExpressiveState(
     val currentPath: String = "/",
     val searchQuery: String = "",
     val isSearchExpanded: Boolean = false,
+    val selectedCount: Int = 0,
     val isLeftHanded: Boolean = false,
     val amoledPureBlack: Boolean = false,
 ) {
@@ -54,7 +55,7 @@ data class ImportBookExpressiveState(
 }
 
 /**
- * Bottom-anchored breadcrumb & search hub shared by local and remote book import screens.
+ * Bottom-anchored breadcrumb, batch-import, & search hub shared by local and remote book import screens.
  */
 @Composable
 fun ImportBookExpressiveBar(
@@ -63,6 +64,9 @@ fun ImportBookExpressiveBar(
     onGoUp: () -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onAddToBookshelf: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onRevertSelection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val navPlusIme = WindowInsets.navigationBars.union(WindowInsets.ime)
@@ -80,6 +84,71 @@ fun ImportBookExpressiveBar(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        AnimatedVisibility(
+            visible = state.selectedCount > 0,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+        ) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = io.legado.app.ui.compose.components.ExpressiveMaxOverlayWidth)
+                    .fillMaxWidth(),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${state.selectedCount}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = onSelectAll,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.select_all),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = onRevertSelection,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.revert_selection),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = onAddToBookshelf,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.add_to_bookshelf),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = state.isSearchExpanded,
             enter = fadeIn() + slideInVertically { it / 2 },

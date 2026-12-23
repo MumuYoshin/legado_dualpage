@@ -1,5 +1,15 @@
 package io.legado.app.ui.autoTask
 
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Unpublished
+
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
@@ -93,10 +103,31 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
     }
 
     private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
     private val expressiveState = MutableStateFlow(AutoTaskExpressiveState())
+    private val expressiveRules = MutableStateFlow<List<AutoTaskRule>>(emptyList())
+    private val expressiveSearchQuery = MutableStateFlow("")
+    private val expressiveSelectedIds = MutableStateFlow<Set<String>>(emptySet())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveUi()
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { AutoTask.all() }
+                appDb.autoTaskRuleDao.flowAll()
+                    .flowOn(Dispatchers.IO)
+                    .collectLatest { rules ->
+                        allRules = rules
+                        expressiveRules.value = rules
+                        val existingIds = rules.map { it.id }.toSet()
+                        expressiveSelectedIds.update { cur -> cur.intersect(existingIds) }
+                    }
+            }
+            return
+        }
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         binding.recyclerView.adapter = adapter
         binding.recyclerView.addItemDecoration(VerticalDivider(this))
@@ -113,9 +144,6 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
         binding.selectActionBar.inflateMenu(R.menu.auto_task_sel)
         binding.selectActionBar.setCallBack(this)
         binding.selectActionBar.setOnMenuItemClickListener(this)
-        if (useExpressiveUi) {
-            setupExpressiveAutoTaskBar()
-        }
         upCountView()
         lifecycleScope.launch {
             withContext(Dispatchers.IO) { AutoTask.all() }
@@ -129,122 +157,192 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
         }
     }
 
-    private fun setupExpressiveAutoTaskBar() {
-        binding.titleBar.visibility = View.GONE
-        binding.selectActionBar.visibility = View.GONE
-        expressiveState.update {
-            it.copy(
-                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
-                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
-            )
-        }
-        onBackPressedDispatcher.addCallback(this) {
-            val cur = expressiveState.value
-            when {
-                cur.hasActiveOverlay -> expressiveState.update { it.copy(activeOverlay = AutoTaskOverlaySlot.NONE) }
-                cur.isSearchExpanded -> expressiveState.update { it.copy(isSearchExpanded = false) }
-                cur.searchQuery.isNotEmpty() -> {
-                    expressiveState.update { it.copy(searchQuery = "") }
-                    searchView.setQuery("", false)
-                    updateTaskList()
+    private fun setupExpressiveUi() {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
+        setContentView(
+            androidx.compose.ui.platform.ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val rules by expressiveRules.collectAsStateWithLifecycle()
+                    val query by expressiveSearchQuery.collectAsStateWithLifecycle()
+                    val selectedIds by expressiveSelectedIds.collectAsStateWithLifecycle()
+                    val filtered = if (query.isBlank()) {
+                        rules
+                    } else {
+                        rules.filter {
+                            it.name.contains(query, ignoreCase = true) ||
+                                (it.cron?.contains(query, ignoreCase = true) == true)
+                        }
+                    }
+                    val uiItems = filtered.map { task ->
+                        io.legado.app.ui.compose.components.ManageListItemUi(
+                            id = task.id,
+                            title = task.name,
+                            subtitle = task.cron.orEmpty(),
+                            enabled = task.enable,
+                        )
+                    }
+                    val taskById = filtered.associateBy { it.id }
+                    val selectedTasks = { filtered.filter { it.id in selectedIds } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        io.legado.app.ui.compose.components.ExpressiveManageListScreen(
+                            title = getString(R.string.auto_task_manage),
+                            items = uiItems,
+                            selectedIds = selectedIds,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = query,
+                            onSearchQueryChange = { q ->
+                                expressiveSearchQuery.value = q
+                                expressiveSelectedIds.value = emptySet()
+                            },
+                            onBack = { finish() },
+                            onAddClick = { startActivity<AutoTaskEditActivity>() },
+                            onItemClick = { item -> taskById[item.id]?.let(::edit) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedIds.update { cur -> if (id in cur) cur - id else cur + id }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedIds.value = filtered.map { it.id }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = filtered.map { it.id }.toSet()
+                                expressiveSelectedIds.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedIds.value = emptySet() },
+                            onToggleEnabled = { item, checked ->
+                                taskById[item.id]?.let { toggle(it, checked) }
+                            },
+                            onEditItem = { item -> taskById[item.id]?.let(::edit) },
+                            itemMenuActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "debug",
+                                    getString(R.string.debug_source),
+                                    androidx.compose.material.icons.Icons.Rounded.BugReport,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "log",
+                                    getString(R.string.log),
+                                    androidx.compose.material.icons.Icons.Rounded.Description,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "delete",
+                                    getString(R.string.delete),
+                                    androidx.compose.material.icons.Icons.Rounded.DeleteOutline,
+                                    isDestructive = true,
+                                ),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val task = taskById[item.id] ?: return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "debug" -> debug(task)
+                                    "log" -> showLog(task)
+                                    "delete" -> delete(task)
+                                }
+                            },
+                            moreActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_local",
+                                    getString(R.string.import_local),
+                                    androidx.compose.material.icons.Icons.Rounded.FileOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_online",
+                                    getString(R.string.import_on_line),
+                                    androidx.compose.material.icons.Icons.Rounded.CloudDownload,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "export_all",
+                                    getString(R.string.export_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Download,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "help",
+                                    getString(R.string.help),
+                                    androidx.compose.material.icons.Icons.AutoMirrored.Rounded.HelpOutline,
+                                ),
+                            ),
+                            onMoreAction = { actionId ->
+                                when (actionId) {
+                                    "import_local" -> importDoc.launch {
+                                        mode = HandleFileContract.FILE
+                                        allowExtensions = arrayOf("txt", "json")
+                                    }
+                                    "import_online" -> showImportDialog()
+                                    "export_all" -> lifecycleScope.launch {
+                                        val json = withContext(Dispatchers.IO) { AutoTask.exportJson() }
+                                        exportDoc.launch {
+                                            mode = HandleFileContract.EXPORT
+                                            fileData = HandleFileContract.FileData(
+                                                "exportAutoTask.json",
+                                                json,
+                                                "application/json",
+                                            )
+                                        }
+                                    }
+                                    "help" -> showHelp("autoTaskHelp")
+                                }
+                            },
+                            batchActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "enable",
+                                    getString(R.string.enable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.CheckCircleOutline,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "disable",
+                                    getString(R.string.disable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Unpublished,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "export",
+                                    getString(R.string.export_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Download,
+                                ),
+                            ),
+                            onBatchAction = { actionId ->
+                                val picked = selectedTasks()
+                                if (picked.isEmpty()) return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "enable" -> lifecycleScope.launch(Dispatchers.IO) {
+                                        picked.forEach { AutoTask.upsert(it.copy(enable = true), this@AutoTaskActivity) }
+                                    }
+                                    "disable" -> lifecycleScope.launch(Dispatchers.IO) {
+                                        picked.forEach { AutoTask.upsert(it.copy(enable = false), this@AutoTaskActivity) }
+                                    }
+                                    "export" -> lifecycleScope.launch {
+                                        val json = withContext(Dispatchers.IO) { AutoTask.exportJson(picked) }
+                                        exportDoc.launch {
+                                            mode = HandleFileContract.EXPORT
+                                            fileData = HandleFileContract.FileData(
+                                                "exportAutoTaskSelection.json",
+                                                json,
+                                                "application/json",
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedTasks()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.delete, messageResource = R.string.sure_del) {
+                                        yesButton {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                AutoTask.delete(picked.map { it.id }, this@AutoTaskActivity)
+                                            }
+                                            expressiveSelectedIds.value = emptySet()
+                                        }
+                                        noButton()
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-                else -> finish()
-            }
-        }
-        binding.expressiveAutoTaskBar.visibility = View.VISIBLE
-        binding.expressiveAutoTaskBar.apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val state by expressiveState.collectAsStateWithLifecycle()
-                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
-                    AutoTaskExpressiveBar(
-                        state = state,
-                        onBack = { onBackPressedDispatcher.onBackPressed() },
-                        onToggleSearch = {
-                            expressiveState.update {
-                                it.copy(
-                                    isSearchExpanded = !it.isSearchExpanded,
-                                    activeOverlay = AutoTaskOverlaySlot.NONE,
-                                )
-                            }
-                        },
-                        onSearchQueryChange = { q ->
-                            expressiveState.update { it.copy(searchQuery = q) }
-                            searchView.setQuery(q, false)
-                            updateTaskList()
-                        },
-                        onToggleOverlay = { slot ->
-                            expressiveState.update {
-                                it.copy(
-                                    isSearchExpanded = false,
-                                    activeOverlay = if (it.activeOverlay == slot) AutoTaskOverlaySlot.NONE else slot,
-                                )
-                            }
-                        },
-                        onDismissOverlay = {
-                            expressiveState.update { it.copy(activeOverlay = AutoTaskOverlaySlot.NONE) }
-                        },
-                        onFabClick = {
-                            if (adapter.selectionCount > 0) {
-                                expressiveState.update {
-                                    it.copy(
-                                        isSearchExpanded = false,
-                                        activeOverlay = if (it.activeOverlay == AutoTaskOverlaySlot.BATCH_ACTIONS) {
-                                            AutoTaskOverlaySlot.NONE
-                                        } else {
-                                            AutoTaskOverlaySlot.BATCH_ACTIONS
-                                        },
-                                    )
-                                }
-                            } else {
-                                startActivity<AutoTaskEditActivity>()
-                            }
-                        },
-                        onImportLocal = {
-                            importDoc.launch {
-                                mode = HandleFileContract.FILE
-                                allowExtensions = arrayOf("txt", "json")
-                            }
-                        },
-                        onImportOnline = { showImportDialog() },
-                        onExportAll = {
-                            lifecycleScope.launch {
-                                val json = withContext(Dispatchers.IO) { AutoTask.exportJson() }
-                                exportDoc.launch {
-                                    mode = HandleFileContract.EXPORT
-                                    fileData = HandleFileContract.FileData(
-                                        "exportAutoTask.json",
-                                        json,
-                                        "application/json",
-                                    )
-                                }
-                            }
-                        },
-                        onShowHelp = { showHelp("autoTaskHelp") },
-                        onSelectAll = { adapter.selectAll() },
-                        onRevertSelection = { adapter.revertSelection() },
-                        onEnableSelected = { updateSelectionEnabled(true) },
-                        onDisableSelected = { updateSelectionEnabled(false) },
-                        onBatchCron = { showBatchCronDialog() },
-                        onExportSelected = {
-                            val rules = adapter.selection
-                            lifecycleScope.launch {
-                                val json = withContext(Dispatchers.IO) { AutoTask.exportJson(rules) }
-                                exportDoc.launch {
-                                    mode = HandleFileContract.EXPORT
-                                    fileData = HandleFileContract.FileData(
-                                        "exportAutoTaskSelection.json",
-                                        json,
-                                        "application/json",
-                                    )
-                                }
-                            }
-                        },
-                        onDeleteSelected = { deleteSelection() },
-                    )
-                }
-            }
-        }
+            },
+        )
     }
 
     private fun updateTaskList() {

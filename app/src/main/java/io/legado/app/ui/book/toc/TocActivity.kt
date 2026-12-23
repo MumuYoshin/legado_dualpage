@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentPagerAdapter
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.google.android.material.tabs.TabLayout
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -52,7 +54,15 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
     private var menu: Menu? = null
     private var searchView: SearchView? = null
     private var useExpressiveUi = false
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
     private val expressiveState = MutableStateFlow(TocExpressiveState())
+    private val expressiveChapters = MutableStateFlow<List<io.legado.app.data.entities.BookChapter>>(emptyList())
+    private val expressiveBookmarks = MutableStateFlow<List<io.legado.app.data.entities.Bookmark>>(emptyList())
+    private val expressiveHighlights = MutableStateFlow<List<io.legado.app.data.entities.BookHighlight>>(emptyList())
+    private val expressiveDurChapterIndex = MutableStateFlow(0)
+    private var expressiveBookmarkJob: kotlinx.coroutines.Job? = null
+    private var expressiveHighlightJob: kotlinx.coroutines.Job? = null
     private val waitDialog by lazy { WaitDialog(this) }
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -65,6 +75,24 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        val bookUrl = intent.getStringExtra("bookUrl")
+        if (useExpressiveUi) {
+            setupExpressiveUi(useEyeCareTheme = bookUrl != null && ReadBook.book?.bookUrl == bookUrl)
+            viewModel.bookData.observe(this) { book ->
+                val reversed = if (book.isEpub || book.isPdf) book.getReverseToc() else book.getReverseTocDisplay()
+                expressiveDurChapterIndex.value = book.durChapterIndex
+                expressiveState.update {
+                    it.copy(
+                        isLocalTxt = book.isLocalTxt,
+                        isReversed = reversed,
+                    )
+                }
+                loadExpressiveTocData(book)
+            }
+            bookUrl?.let { viewModel.initBook(it) }
+            return
+        }
+
         tabLayout = binding.titleBar.findViewById(R.id.tab_layout)
         tabLayout.isTabIndicatorFullWidth = false
         tabLayout.setSelectedTabIndicatorColor(accentColor)
@@ -91,65 +119,124 @@ class TocActivity : VMBaseActivity<ActivityChapterListBinding, TocViewModel>(),
                 )
             }
         }
-        val bookUrl = intent.getStringExtra("bookUrl")
-        if (useExpressiveUi) {
-            setupExpressiveTocBar(useEyeCareTheme = bookUrl != null && ReadBook.book?.bookUrl == bookUrl)
-        }
         bookUrl?.let {
             viewModel.initBook(it)
         }
     }
 
-    private fun setupExpressiveTocBar(useEyeCareTheme: Boolean) {
-        binding.titleBar.gone()
+    private fun loadExpressiveTocData(book: io.legado.app.data.entities.Book) {
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            expressiveChapters.value = io.legado.app.data.appDb.bookChapterDao.getChapterList(book.bookUrl)
+        }
+        expressiveBookmarkJob?.cancel()
+        expressiveBookmarkJob = lifecycleScope.launch {
+            io.legado.app.data.appDb.bookmarkDao.flowByBook(book.name, book.author)
+                .collect { expressiveBookmarks.value = it }
+        }
+        expressiveHighlightJob?.cancel()
+        expressiveHighlightJob = lifecycleScope.launch {
+            io.legado.app.data.appDb.bookHighlightDao.flowByBook(book.bookUrl)
+                .collect { expressiveHighlights.value = it }
+        }
+    }
+
+    private fun setupExpressiveUi(useEyeCareTheme: Boolean) {
         expressiveState.update {
             it.copy(
                 isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
                 amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
             )
         }
-        binding.expressiveTocBar.visible()
-        binding.expressiveTocBar.apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val state by expressiveState.collectAsStateWithLifecycle()
-                val content: @androidx.compose.runtime.Composable () -> Unit = {
-                    TocExpressiveBar(
-                        state = state,
-                        onBack = { finish() },
-                        onSelectTab = { index ->
-                            binding.viewPager.currentItem = index
-                            expressiveState.update { it.copy(selectedTab = index) }
-                        },
-                        onToggleSearch = {
-                            expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
-                        },
-                        onSearchQueryChange = { q ->
-                            expressiveState.update { it.copy(searchQuery = q) }
-                            viewModel.searchKey = q
-                            startSearch(state.selectedTab, q)
-                        },
-                        onToggleReverse = {
-                            viewModel.reverseToc { book ->
-                                val reversed = if (book.isEpub || book.isPdf) book.getReverseToc() else book.getReverseTocDisplay()
-                                expressiveState.update { it.copy(isReversed = reversed) }
-                            }
-                        },
-                        onOpenTxtTocRule = {
-                            showDialogFragment(TxtTocRuleDialog(viewModel.bookData.value?.tocUrl))
-                        },
-                    )
+        setContentView(
+            androidx.compose.ui.platform.ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val state by expressiveState.collectAsStateWithLifecycle()
+                    val chapters by expressiveChapters.collectAsStateWithLifecycle()
+                    val bookmarks by expressiveBookmarks.collectAsStateWithLifecycle()
+                    val highlights by expressiveHighlights.collectAsStateWithLifecycle()
+                    val durIndex by expressiveDurChapterIndex.collectAsStateWithLifecycle()
+                    val content: @androidx.compose.runtime.Composable () -> Unit = {
+                        TocExpressiveScreen(
+                            barState = state,
+                            durChapterIndex = durIndex,
+                            chapters = chapters,
+                            bookmarks = bookmarks,
+                            highlights = highlights,
+                            onBack = { finish() },
+                            onSelectTab = { index ->
+                                expressiveState.update { it.copy(selectedTab = index) }
+                            },
+                            onToggleSearch = {
+                                expressiveState.update { it.copy(isSearchExpanded = !it.isSearchExpanded) }
+                            },
+                            onSearchQueryChange = { q ->
+                                expressiveState.update { it.copy(searchQuery = q) }
+                                viewModel.searchKey = q
+                            },
+                            onToggleReverse = {
+                                viewModel.reverseToc { book ->
+                                    val reversed = if (book.isEpub || book.isPdf) book.getReverseToc() else book.getReverseTocDisplay()
+                                    expressiveState.update { it.copy(isReversed = reversed) }
+                                }
+                            },
+                            onOpenTxtTocRule = {
+                                showDialogFragment(TxtTocRuleDialog(viewModel.bookData.value?.tocUrl))
+                            },
+                            onClickChapter = { chapter ->
+                                setResult(
+                                    RESULT_OK,
+                                    android.content.Intent()
+                                        .putExtra("index", chapter.index)
+                                        .putExtra("chapterChanged", chapter.index != durIndex),
+                                )
+                                finish()
+                            },
+                            onClickBookmark = { bookmark ->
+                                setResult(
+                                    RESULT_OK,
+                                    android.content.Intent()
+                                        .putExtra("index", bookmark.chapterIndex)
+                                        .putExtra("chapterPos", bookmark.chapterPos),
+                                )
+                                finish()
+                            },
+                            onLongClickBookmark = { bookmark, pos ->
+                                showDialogFragment(io.legado.app.ui.book.bookmark.BookmarkDialog(bookmark, pos))
+                            },
+                            onClickHighlight = { highlight ->
+                                setResult(
+                                    RESULT_OK,
+                                    android.content.Intent()
+                                        .putExtra("index", highlight.chapterIndex)
+                                        .putExtra("chapterPos", highlight.chapterPos)
+                                        .putExtra(
+                                            TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH,
+                                            highlight.layoutTitleLength,
+                                        )
+                                        .putExtra(
+                                            TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT,
+                                            highlight.bookText.takeIf {
+                                                highlight.chapterPosEnd - highlight.chapterPos == it.length
+                                            }.orEmpty(),
+                                        ),
+                                )
+                                finish()
+                            },
+                        )
+                    }
+                    if (useEyeCareTheme) {
+                        ReaderEyeCareTheme(darkTheme = AppConfig.isReaderNightTheme, content = content)
+                    } else {
+                        LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack, content = content)
+                    }
                 }
-                if (useEyeCareTheme) {
-                    ReaderEyeCareTheme(darkTheme = AppConfig.isNightTheme, content = content)
-                } else {
-                    LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack, content = content)
-                }
-            }
-        }
+            },
+        )
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.book_toc, menu)
         this.menu = menu
         val search = menu.findItem(R.id.menu_search)

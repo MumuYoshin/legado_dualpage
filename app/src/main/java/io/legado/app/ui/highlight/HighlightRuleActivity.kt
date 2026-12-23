@@ -1,5 +1,15 @@
 package io.legado.app.ui.highlight
 
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unpublished
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
@@ -86,54 +96,209 @@ class HighlightRuleActivity :
     private var activeGroup: String? = null
 
     private var useExpressiveUi = false
-    private val expressiveState = MutableStateFlow(HighlightRuleExpressiveState())
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
+    private val expressiveRules = MutableStateFlow<List<HighlightRule>>(emptyList())
+    private val expressiveSearchQuery = MutableStateFlow("")
+    private val expressiveSelectedGroup = MutableStateFlow("")
+    private val expressiveSelectedIds = MutableStateFlow<Set<String>>(emptySet())
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveUi()
+            observeData()
+            return
+        }
         initRecyclerView()
         initSelectActionView()
-        if (useExpressiveUi) {
-            setupExpressiveHighlightBar()
-        }
         observeData()
     }
 
-    private fun setupExpressiveHighlightBar() {
-        binding.titleBar.visibility = View.GONE
-        binding.selectActionBar.visibility = View.GONE
-        binding.recyclerView.clipToPadding = false
-        val bottomReservePx = (96 * resources.displayMetrics.density).toInt()
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.recyclerView) { view, insets ->
-            val sysBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            view.setPadding(view.paddingLeft, sysBars.top, view.paddingRight, sysBars.bottom + bottomReservePx)
-            insets
-        }
-        androidx.core.view.ViewCompat.requestApplyInsets(binding.recyclerView)
-        expressiveState.update {
-            it.copy(
-                isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false),
-                amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false),
-            )
-        }
-        binding.expressiveHighlightBar.visibility = View.VISIBLE
-        binding.expressiveHighlightBar.apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val state by expressiveState.collectAsStateWithLifecycle()
-                LegadoExpressiveTheme(amoledPureBlack = state.amoledPureBlack) {
-                    HighlightRuleExpressiveBar(
-                        state = state.copy(
-                            activeGroup = activeGroup,
-                            ruleCount = allRules.size,
-                        ),
-                        onBack = { finish() },
-                        onAddRule = {
-                            showDialogFragment(HighlightRuleEditDialog.create(pattern = ""))
-                        },
-                    )
+    private fun setupExpressiveUi() {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
+        setContentView(
+            androidx.compose.ui.platform.ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val rules by expressiveRules.collectAsStateWithLifecycle()
+                    val query by expressiveSearchQuery.collectAsStateWithLifecycle()
+                    val selectedGroup by expressiveSelectedGroup.collectAsStateWithLifecycle()
+                    val selectedIds by expressiveSelectedIds.collectAsStateWithLifecycle()
+                    val groups = rules.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
+                    val filtered = rules.filter { rule ->
+                        val groupMatch = selectedGroup.isBlank() || rule.group == selectedGroup
+                        val queryMatch = query.isBlank() ||
+                            rule.getDisplayName().contains(query, ignoreCase = true) ||
+                            rule.pattern.contains(query, ignoreCase = true)
+                        groupMatch && queryMatch
+                    }
+                    val uiItems = filtered.map { rule ->
+                        io.legado.app.ui.compose.components.ManageListItemUi(
+                            id = rule.id.toString(),
+                            title = rule.getDisplayName(),
+                            subtitle = rule.pattern,
+                            badge = rule.group?.takeIf { it.isNotBlank() }.orEmpty(),
+                            enabled = rule.isEnabled,
+                        )
+                    }
+                    val ruleById = filtered.associateBy { it.id.toString() }
+                    val selectedRules = { filtered.filter { it.id.toString() in selectedIds } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        io.legado.app.ui.compose.components.ExpressiveManageListScreen(
+                            title = getString(R.string.highlight_rule),
+                            items = uiItems,
+                            selectedIds = selectedIds,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = query,
+                            onSearchQueryChange = { q ->
+                                expressiveSearchQuery.value = q
+                                expressiveSelectedIds.value = emptySet()
+                            },
+                            groups = groups,
+                            selectedGroup = selectedGroup,
+                            onSelectGroup = { g ->
+                                expressiveSelectedGroup.value = g
+                                expressiveSelectedIds.value = emptySet()
+                            },
+                            onBack = { finish() },
+                            onAddClick = {
+                                showDialogFragment(HighlightRuleEditDialog.create(pattern = ""))
+                            },
+                            onItemClick = { item -> ruleById[item.id]?.let(::edit) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedIds.update { cur -> if (id in cur) cur - id else cur + id }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedIds.value = filtered.map { it.id.toString() }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = filtered.map { it.id.toString() }.toSet()
+                                expressiveSelectedIds.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedIds.value = emptySet() },
+                            onToggleEnabled = { item, checked ->
+                                ruleById[item.id]?.let { rule -> update(rule.copy(isEnabled = checked)) }
+                            },
+                            onEditItem = { item -> ruleById[item.id]?.let(::edit) },
+                            itemMenuActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "delete",
+                                    getString(R.string.delete),
+                                    androidx.compose.material.icons.Icons.Rounded.DeleteOutline,
+                                    isDestructive = true,
+                                ),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val rule = ruleById[item.id] ?: return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "top" -> toTop(rule)
+                                    "bottom" -> toBottom(rule)
+                                    "delete" -> delete(rule)
+                                }
+                            },
+                            moreActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "group_manage",
+                                    getString(R.string.group_manage),
+                                    androidx.compose.material.icons.Icons.Rounded.FolderOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "import_local",
+                                    getString(R.string.import_local),
+                                    androidx.compose.material.icons.Icons.Rounded.FileOpen,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "export_all",
+                                    getString(R.string.export_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Download,
+                                ),
+                            ),
+                            onMoreAction = { actionId ->
+                                when (actionId) {
+                                    "group_manage" -> showDialogFragment<HighlightGroupManageDialog>()
+                                    "import_local" -> importDoc.launch {
+                                        mode = HandleFileContract.FILE
+                                        allowExtensions = arrayOf("json")
+                                    }
+                                    "export_all" -> exportRules(allRules)
+                                }
+                            },
+                            batchActions = listOf(
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "enable",
+                                    getString(R.string.enable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.CheckCircleOutline,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "disable",
+                                    getString(R.string.disable_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Unpublished,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "top",
+                                    getString(R.string.to_top),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "bottom",
+                                    getString(R.string.to_bottom),
+                                    androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "share",
+                                    getString(R.string.share_selected_source),
+                                    androidx.compose.material.icons.Icons.Rounded.Share,
+                                ),
+                                io.legado.app.ui.compose.components.ManageOverlayAction(
+                                    "export",
+                                    getString(R.string.export_selection),
+                                    androidx.compose.material.icons.Icons.Rounded.Download,
+                                ),
+                            ),
+                            onBatchAction = { actionId ->
+                                val picked = selectedRules()
+                                if (picked.isEmpty()) return@ExpressiveManageListScreen
+                                when (actionId) {
+                                    "enable" -> viewModel.enableSelection(picked, true).onSuccess { ReadBook.upHighlightRules() }
+                                    "disable" -> viewModel.enableSelection(picked, false).onSuccess { ReadBook.upHighlightRules() }
+                                    "top" -> viewModel.moveSelection(picked, true).onSuccess { ReadBook.upHighlightRules() }
+                                    "bottom" -> viewModel.moveSelection(picked, false).onSuccess { ReadBook.upHighlightRules() }
+                                    "share" -> shareRules(picked)
+                                    "export" -> exportRules(picked)
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedRules()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.highlight_rule, messageResource = R.string.sure_del) {
+                                        noButton()
+                                        yesButton {
+                                            viewModel.delete(*picked.toTypedArray())
+                                                .onSuccess { ReadBook.upHighlightRules() }
+                                            expressiveSelectedIds.value = emptySet()
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-            }
-        }
+            },
+        )
     }
 
     private fun initRecyclerView() {
@@ -162,6 +327,7 @@ class HighlightRuleActivity :
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.highlight_rule, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -265,7 +431,11 @@ class HighlightRuleActivity :
                 .conflate()
                 .collect { rules ->
                     allRules = rules
-                    renderRules()
+                    if (useExpressiveUi) {
+                        expressiveRules.value = rules
+                    } else {
+                        renderRules()
+                    }
                 }
         }
     }
@@ -328,16 +498,22 @@ class HighlightRuleActivity :
     }
 
     override fun upCountView() {
-        binding.selectActionBar.upCountView(adapter.selection.size, adapter.itemCount)
+        if (!useExpressiveUi) {
+            binding.selectActionBar.upCountView(adapter.selection.size, adapter.itemCount)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        adapter.upResumed(true)
+        if (!useExpressiveUi) {
+            adapter.upResumed(true)
+        }
     }
 
     override fun onPause() {
-        adapter.upResumed(false)
+        if (!useExpressiveUi) {
+            adapter.upResumed(false)
+        }
         super.onPause()
     }
 
