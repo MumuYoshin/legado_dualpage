@@ -206,8 +206,6 @@ class ReadBookActivity : BaseReadBookActivity(),
     ReadView.CallBack,
     TextActionMenu.CallBack,
     ContentTextView.CallBack,
-    ReadMenu.CallBack,
-    SearchMenu.CallBack,
     ReadAloudDialog.CallBack,
     ChangeBookSourceDialog.CallBack,
     ChangeChapterSourceDialog.CallBack,
@@ -266,10 +264,6 @@ class ReadBookActivity : BaseReadBookActivity(),
                 viewModel.searchContentQuery = searchResult.query
                 searchController.setSearchResults(searchResultList)
                 searchController.updateIndex(index)
-                if (!AppConfig.isComposeReaderOverlayEnabled) {
-                    binding.searchMenu.upSearchResultList(searchResultList)
-                    binding.searchMenu.updateSearchResultIndex(index)
-                }
                 isShowingSearchResult = true
                 viewModel.searchResultIndex = index
                 searchController.selectedSearchResult?.let { currentResult ->
@@ -314,7 +308,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     override val isInitFinish: Boolean get() = viewModel.isInitFinish
     override val isScroll: Boolean get() = binding.readView.isScroll
     private val isAutoPage get() = binding.readView.isAutoPage
-    override var isShowingSearchResult = false
+    var isShowingSearchResult = false
     override var isSelectingSearchResult = false
         set(value) {
             field = value && isShowingSearchResult
@@ -402,7 +396,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         schedule = ::scheduleReaderTask,
         refreshSeekBar = {
             upSeekBarProgress()
-            binding.readMenu.upSeekBar()
         },
     )
 
@@ -637,11 +630,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         onBackPressedDispatcher.addCallback(this) {
-            if (AppConfig.isComposeReaderOverlayEnabled &&
-                readerOverlayController.handleBack(menuLayoutIsVisible) {
-                    binding.readMenu.runMenuOut()
-                }
-            ) {
+            if (readerOverlayController.handleBack(menuLayoutIsVisible) {}) {
                 return@addCallback
             }
             if (isShowingSearchResult) {
@@ -696,9 +685,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             viewModel.initData(intent) {
                 binding.readView.upBg()
                 binding.readView.upStyle()
-                if (AppConfig.readBarStyleFollowPage && previousStyle != ReadBookConfig.styleSelect) {
-                    binding.readMenu.reset()
-                }
                 upSystemUiVisibility()
                 upBookmarkIndicator()
                 updateParagraphMode()
@@ -725,11 +711,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         super.onWindowFocusChanged(hasFocus)
         upSystemUiVisibility()
         if (hasFocus) {
-            if (AppConfig.isComposeReaderOverlayEnabled) {
-                brightnessController.applyCurrentBrightness()
-            } else {
-                binding.readMenu.upBrightnessState()
-            }
+            brightnessController.applyCurrentBrightness()
         } else if (!menuLayoutIsVisible) {
             ReadBook.cancelPreDownloadTask()
         }
@@ -858,7 +840,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         menu.iconItemOnLongClick(R.id.menu_refresh) {
             showRefreshMenu(it)
         }
-        binding.readMenu.refreshMenuColorFilter()
         return super.onCompatCreateOptionsMenu(menu)
     }
 
@@ -1081,7 +1062,6 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun showBookChangeSource() {
-        binding.readMenu.runMenuOut()
         ReadBook.book?.let {
             showDialogFragment(ChangeBookSourceDialog(it.name, it.author))
         }
@@ -1092,7 +1072,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             val book = ReadBook.book ?: return@launch
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
                 ?: return@launch
-            binding.readMenu.runMenuOut()
             showDialogFragment(
                 ChangeChapterSourceDialog(
                     book.name,
@@ -1153,8 +1132,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.menu_reader_more -> {
-                val toolbar = binding.readMenu.findViewById<View>(R.id.toolbar)
-                menu?.let { showReaderMoreMenu(toolbar, it) }
+                menu?.let { showReaderMoreMenu(binding.root, it) }
                 return true
             }
 
@@ -1313,18 +1291,10 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_MENU) return super.dispatchKeyEvent(event)
-        if (AppConfig.isComposeReaderOverlayEnabled) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                showActionMenu()
-            }
-            return true
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            showActionMenu()
         }
-        return inputController.onMenuKey(
-            down = event.action == KeyEvent.ACTION_DOWN,
-            canShowMenu = binding.readMenu.canShowMenu,
-            show = { binding.readMenu.runMenuIn() },
-            enable = { binding.readMenu.canShowMenu = true },
-        ) || super.dispatchKeyEvent(event)
+        return true
     }
 
     /**
@@ -1727,7 +1697,6 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun upMenuView() {
         handler.post {
             upMenu()
-            binding.readMenu.upBookView()
         }
     }
 
@@ -1892,7 +1861,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             page = ReadBook::durPageIndex,
             chapter = ReadBook.durChapterIndex,
         )
-        binding.readMenu.setSeekPage(progress)
         if (readerOverlayControllerDelegate.isInitialized()) {
             readerOverlayController.refreshHudState()
         }
@@ -1902,11 +1870,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 显示菜单
      */
     override fun showMenuBar() {
-        if (AppConfig.isComposeReaderOverlayEnabled) {
-            readerOverlayController.openHud()
-            return
-        }
-        binding.readMenu.runMenuIn()
+        readerOverlayController.openHud()
     }
 
     /**
@@ -2044,11 +2008,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 }
             }
             isShowingSearchResult -> {
-                if (AppConfig.isComposeReaderOverlayEnabled) {
-                    readerOverlayController.openSearchHud()
-                } else {
-                    binding.searchMenu.runMenuIn()
-                }
+                readerOverlayController.openSearchHud()
             }
             else -> showMenuBar()
         }
@@ -2057,7 +2017,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 显示朗读菜单
      */
-    override fun showReadAloudDialog() {
+    fun showReadAloudDialog() {
         if (AppConfig.isComposeReaderOverlayEnabled) {
             readerOverlayController.openReadAloud()
             return
@@ -2068,14 +2028,13 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 自动翻页
      */
-    override fun autoPage() {
+    fun autoPage() {
         if (paragraphModeActive) return
         ReadAloud.stop(this)
         if (isAutoPage) {
             autoPageStop()
         } else {
             binding.readView.autoPager.start()
-            binding.readMenu.setAutoPage(true)
             screenTimeOut = -1L
             screenOffTimerStart()
         }
@@ -2084,7 +2043,6 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun autoPageStop() {
         if (isAutoPage) {
             binding.readView.autoPager.stop()
-            binding.readMenu.setAutoPage(false)
             dismissDialogFragment<AutoReadDialog>()
             if (readerOverlayControllerDelegate.isInitialized()) {
                 readerOverlayController.dismissAutoReadIfOpen()
@@ -2093,7 +2051,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun openSourceEditActivity() {
+    fun openSourceEditActivity() {
         ReadBook.bookSource?.let {
             sourceEditActivity.launch {
                 putExtra("sourceUrl", it.bookSourceUrl)
@@ -2101,7 +2059,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun openBookInfoActivity() {
+    fun openBookInfoActivity() {
         ReadBook.book?.let {
             bookInfoActivity.launch {
                 putExtra("name", it.name)
@@ -2113,7 +2071,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 替换
      */
-    override fun openReplaceRule() {
+    fun openReplaceRule() {
         replaceActivity.launch(Intent(this, ReplaceRuleActivity::class.java))
     }
 
@@ -2183,11 +2141,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
                 override fun onUpdatePageAnim(upRecorder: Boolean) = upPageAnim(upRecorder)
 
-                override fun onHideLegacyReadMenuHud() {
-                    if (binding.readMenu.isVisible) {
-                        binding.readMenu.runMenuOut()
-                    }
-                }
+                override fun onHideLegacyReadMenuHud() = Unit
 
                 override fun onBackFromHud() {
                     finish()
@@ -2331,7 +2285,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 禁用书源
      */
-    override fun disableSource() {
+    fun disableSource() {
         resetReviewSummaryState()
         viewModel.disableSource()
     }
@@ -2339,7 +2293,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 显示阅读样式配置
      */
-    override fun showReadStyle() {
+    fun showReadStyle() {
         if (AppConfig.isComposeReaderOverlayEnabled) {
             readerOverlayController.openTypography()
             return
@@ -2350,11 +2304,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 显示更多设置
      */
-    override fun showMoreSetting() {
+    fun showMoreSetting() {
         showDialogFragment<MoreConfigDialog>()
     }
 
-    override fun showBookMemo() {
+    fun showBookMemo() {
         ReadBook.book?.let { book ->
             showDialogFragment<io.legado.app.ui.widget.dialog.BookMemoDialog> {
                 putString("bookUrl", book.bookUrl)
@@ -2362,7 +2316,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun showSearchSetting() {
+    fun showSearchSetting() {
         showDialogFragment<MoreConfigDialog>()
     }
 
@@ -2375,16 +2329,12 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     // 退出全文搜索
-    override fun exitSearchMenu() {
+    fun exitSearchMenu() {
         progressCoordinator.cancelSearch()
         searchJumpJob?.cancel()
         if (isShowingSearchResult) {
             isShowingSearchResult = false
             searchController.clear()
-            if (!AppConfig.isComposeReaderOverlayEnabled) {
-                binding.searchMenu.invalidate()
-                binding.searchMenu.invisible()
-            }
             ReadBook.clearSearchResult()
             binding.readView.cancelSelect(true)
         }
@@ -2400,7 +2350,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun showLogin() {
+    fun showLogin() {
         ReadBook.bookSource?.let {
             startActivity<SourceLoginActivity> {
                 putExtra("bookType", BookType.text)
@@ -2408,7 +2358,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun payAction() {
+    fun payAction() {
         val book = ReadBook.book ?: return
         if (book.isLocal) return
         val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
@@ -2952,7 +2902,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun showHelp() {
+    fun showHelp() {
         showHelp("readMenuHelp")
     }
 
@@ -3099,12 +3049,12 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     /* 进度条跳转到指定章节 */
-    override fun skipToChapter(index: Int) {
+    fun skipToChapter(index: Int) {
         progressCoordinator.skipToChapter(index)
     }
 
     /* 全文搜索跳转 */
-    override fun navigateToSearch(searchResult: SearchResult, index: Int) {
+    fun navigateToSearch(searchResult: SearchResult, index: Int) {
         viewModel.searchResultIndex = index
         skipToSearch(searchResult)
     }
@@ -3127,7 +3077,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     ) {
         val menuVisible = when {
             menuShowing -> true
-            menuHiding -> bottomDialog > 0 || binding.searchMenu.bottomMenuVisible
+            menuHiding -> bottomDialog > 0
             else -> menuLayoutIsVisible
         }
         aloudControls.update(menuVisible)
@@ -3151,7 +3101,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         fun isCurrent() = progressCoordinator.isCurrentSearch(generation) &&
             ReadBook.curTextChapter === curTextChapter
         searchJumpJob = lifecycleScope.launch {
-            binding.searchMenu.updateSearchInfo()
             val searchResultPositions = try {
                 withContext(Default) {
                     viewModel.searchResultPositions(curTextChapter, searchResult)
@@ -3584,20 +3533,18 @@ class ReadBookActivity : BaseReadBookActivity(),
             readView.curPage.upSelectAble(it)
         }
         observeEvent<String>(PreferKey.showBrightnessView) {
-            if (AppConfig.isComposeReaderOverlayEnabled) {
-                brightnessController.applyCurrentBrightness()
-            } else {
-                readMenu.upBrightnessState()
-            }
+            brightnessController.applyCurrentBrightness()
         }
         observeEvent<List<SearchResult>>(EventBus.SEARCH_RESULT) {
             viewModel.searchResultList = it
         }
         observeEvent<Boolean>(EventBus.UPDATE_READ_ACTION_BAR) {
-            readMenu.reset()
+            if (readerOverlayControllerDelegate.isInitialized()) {
+                readerOverlayController.refreshHudState()
+            }
         }
         observeEvent<Boolean>(EventBus.UP_SEEK_BAR) {
-            readMenu.upSeekBar()
+            upSeekBarProgress()
         }
         observeEvent<Boolean>(EventBus.REFRESH_BOOK_CONTENT) { //书源js函数触发刷新
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {

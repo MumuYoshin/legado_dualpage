@@ -91,7 +91,7 @@ abstract class BaseReadBookActivity :
     protected open fun isComposeOverlayVisible(): Boolean = false
 
     protected val menuLayoutIsVisible
-        get() = bottomDialog > 0 || binding.readMenu.isVisible || binding.searchMenu.bottomMenuVisible || isComposeOverlayVisible()
+        get() = bottomDialog > 0 || isComposeOverlayVisible()
 
     var bottomDialog = 0
         set(value) {
@@ -257,8 +257,6 @@ abstract class BaseReadBookActivity :
     override fun upNavigationBarColor() {
         upNavigationBar()
         when {
-            binding.readMenu.isVisible -> super.upNavigationBarColor()
-            binding.searchMenu.bottomMenuVisible -> super.upNavigationBarColor()
             binding.readerOverlayCompose.isVisible -> super.upNavigationBarColor()
             bottomDialog > 0 -> super.upNavigationBarColor()
             !AppConfig.immNavigationBar -> super.upNavigationBarColor()

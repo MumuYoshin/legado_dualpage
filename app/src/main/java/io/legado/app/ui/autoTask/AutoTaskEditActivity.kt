@@ -32,6 +32,17 @@ import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import io.legado.app.ui.compose.components.ExpressiveCapsuleIconButton
+import io.legado.app.ui.compose.components.ExpressiveCircularFab
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,6 +89,41 @@ class AutoTaskEditActivity : BaseActivity<ActivityAutoTaskEditBinding>() {
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         onBackPressedDispatcher.addCallback(this) { finish() }
         initFieldNavigation()
+        val barTitle = binding.titleBar.title?.toString().orEmpty()
+        attachExpressiveFloatingBottomBar(
+            titleBar = binding.titleBar,
+            contentRoot = binding.root,
+            fab = { height ->
+                ExpressiveCircularFab(
+                    icon = Icons.Rounded.Check,
+                    contentDescription = getString(R.string.ok),
+                    size = height,
+                    onClick = { save { finish() } },
+                )
+            },
+        ) {
+            ExpressiveCapsuleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = getString(R.string.back),
+                onClick = { finish() },
+            )
+            Text(
+                text = barTitle,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ExpressiveCapsuleIconButton(
+                icon = Icons.Rounded.BugReport,
+                contentDescription = getString(R.string.debug),
+                onClick = {
+                    save { saved ->
+                        startActivity(AutoTaskDebugActivity.intent(this@AutoTaskEditActivity, saved.id))
+                    }
+                },
+            )
+        }
         val id = intent.getStringExtra(EXTRA_ID)
         if (id == null) {
             bind(task)

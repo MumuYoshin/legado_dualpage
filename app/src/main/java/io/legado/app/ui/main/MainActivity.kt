@@ -57,8 +57,6 @@ import io.legado.app.ui.association.ImportTxtTocRuleDialog
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
-import io.legado.app.ui.main.bookshelf.style1.BookshelfFragment1
-import io.legado.app.ui.main.bookshelf.style2.BookshelfFragment2
 import io.legado.app.ui.main.bookshelf.style3.BookshelfFragment3
 import io.legado.app.ui.main.bookshelf.style3.MainTabDestination
 import io.legado.app.ui.main.explore.ExploreFragment
@@ -142,11 +140,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         upBottomBarSkin()
         onBackPressedDispatcher.addCallback(this) {
             val activeTabConsumed = when (pagePosition) {
-                0 -> {
-                    val consumed2 = (fragmentMap[getFragmentId(0)] as? BookshelfFragment2)?.back() == true
-                    val consumed3 = (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.handleBack() == true
-                    consumed2 || consumed3
-                }
+                0 -> (fragmentMap[getFragmentId(0)] as? BookshelfFragment3)?.handleBack() == true
                 else -> false
             }
             when (
@@ -683,23 +677,17 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun syncBookshelf3Chrome(position: Int) {
-        val isExpressiveMode = AppConfig.isThumbFirstBookshelf
         expressiveActiveDestination.value = MainNavigationModel.resolveDestination(visibleTabs, position)
-        binding.viewPagerMain.swipeEnabled = !isExpressiveMode
-        binding.bottomNavigationView.visibility =
-            if (isExpressiveMode) android.view.View.GONE else android.view.View.VISIBLE
+        binding.viewPagerMain.swipeEnabled = false
+        binding.bottomNavigationView.visibility = android.view.View.GONE
         binding.expressiveNavHub.visibility =
-            if (isExpressiveMode && position != 0) android.view.View.VISIBLE else android.view.View.GONE
+            if (position != 0) android.view.View.VISIBLE else android.view.View.GONE
     }
 
     private fun getFragmentId(position: Int): Int {
         val id = realPositions[position]
         if (id == idBookshelf) {
-            return when (AppConfig.bookGroupStyle) {
-                1 -> idBookshelf2
-                2 -> idBookshelf3
-                else -> idBookshelf1
-            }
+            return idBookshelf3
         }
         return id
     }
@@ -726,9 +714,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             val position = (any as MainFragmentInterface).position
                 ?: return POSITION_NONE
             val fragmentId = getId(position)
-            if ((fragmentId == idBookshelf1 && any is BookshelfFragment1)
-                || (fragmentId == idBookshelf2 && any is BookshelfFragment2)
-                || (fragmentId == idBookshelf3 && any is BookshelfFragment3)
+            if ((fragmentId == idBookshelf3 && any is BookshelfFragment3)
                 || (fragmentId == idExplore && any is ExploreFragment)
                 || (fragmentId == idRss && any is RssFragment)
                 || (fragmentId == idMy && any is MyFragment)
@@ -740,8 +726,6 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
         override fun getItem(position: Int): Fragment {
             return when (getId(position)) {
-                idBookshelf1 -> BookshelfFragment1(position)
-                idBookshelf2 -> BookshelfFragment2(position)
                 idBookshelf3 -> BookshelfFragment3(position)
                 idExplore -> ExploreFragment(position)
                 idRss -> RssFragment(position)

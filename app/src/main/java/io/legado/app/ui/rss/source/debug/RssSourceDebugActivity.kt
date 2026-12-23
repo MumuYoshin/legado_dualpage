@@ -24,6 +24,16 @@ import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import io.legado.app.ui.compose.components.ExpressiveCapsuleIconButton
+import io.legado.app.ui.compose.components.ExpressiveCircularFab
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import kotlinx.coroutines.launch
 import splitties.views.onClick
 import splitties.views.onLongClick
@@ -46,6 +56,35 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
         )
         initRecyclerView()
         initSearchView()
+        val barTitle = binding.titleBar.title?.toString()?.takeIf { it.isNotBlank() } ?: getString(R.string.debug)
+        attachExpressiveFloatingBottomBar(
+            titleBar = binding.titleBar,
+            contentRoot = binding.llContent,
+            fab = { height ->
+                ExpressiveCircularFab(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = getString(R.string.debug),
+                    size = height,
+                    onClick = {
+                        openOrCloseHelp(false)
+                        startSearch(searchView.query?.toString()?.takeIf { it.isNotBlank() } ?: "我的")
+                    },
+                )
+            },
+        ) {
+            ExpressiveCapsuleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = getString(R.string.back),
+                onClick = { finish() },
+            )
+            Text(
+                text = barTitle,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         viewModel.initData(intent.getStringExtra("key")) {
             initHelpView()
         }

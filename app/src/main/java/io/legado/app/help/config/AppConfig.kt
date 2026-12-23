@@ -345,7 +345,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.screenOrientation)
 
     var bookGroupStyle: Int
-        get() = appCtx.getPrefInt(PreferKey.bookGroupStyle, 0)
+        get() = appCtx.getPrefInt(
+            PreferKey.bookGroupStyle,
+            io.legado.app.ui.compose.ExpressiveUiPolicy.BOOKSHELF_STYLE_THUMB_FIRST,
+        )
         set(value) {
             appCtx.putPrefInt(PreferKey.bookGroupStyle, value)
         }

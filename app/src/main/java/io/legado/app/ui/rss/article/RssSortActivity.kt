@@ -37,6 +37,9 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import androidx.viewpager.widget.ViewPager
 import io.legado.app.utils.startActivity
 
@@ -219,6 +222,46 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 updateTabSelection(position)
             }
         })
+        if (io.legado.app.help.config.AppConfig.isThumbFirstBookshelf) {
+            attachExpressiveFloatingBottomBar(
+                titleBar = binding.titleBar,
+                contentRoot = binding.root,
+                fab = { hubHeight ->
+                    io.legado.app.ui.compose.components.ExpressiveHubFab(
+                        icon = androidx.compose.material.icons.Icons.Rounded.Refresh,
+                        contentDescription = getString(R.string.refresh),
+                        size = hubHeight,
+                        onClick = { upFragments() },
+                    )
+                },
+            ) {
+                io.legado.app.ui.compose.components.ExpressiveBottomBackButton(
+                    onClick = { onBackPressedDispatcher.onBackPressed() },
+                    contentDescription = getString(R.string.back),
+                )
+                androidx.compose.material3.Text(
+                    text = viewModel.rssSource?.sourceName ?: getString(R.string.rss),
+                    style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = androidx.compose.ui.Modifier.weight(1f),
+                )
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        viewModel.rssSource?.sourceUrl?.let { url ->
+                            editSourceResult.launch { putExtra("sourceUrl", url) }
+                        }
+                    },
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Edit,
+                        contentDescription = getString(R.string.edit),
+                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         viewModel.initData(intent) {
             upFragments()
         }

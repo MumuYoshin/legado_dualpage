@@ -14,6 +14,16 @@ import io.legado.app.model.AutoTaskRunner
 import io.legado.app.model.Debug
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import io.legado.app.ui.compose.components.ExpressiveCapsuleIconButton
+import io.legado.app.ui.compose.components.ExpressiveCircularFab
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -27,7 +37,33 @@ class AutoTaskDebugActivity : BaseActivity<ActivityAutoTaskDebugBinding>(), Debu
     private val output = StringBuilder()
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        binding.btnRun.setOnClickListener { runDebug() }
+        binding.btnRun.isVisible = false
+        val barTitle = binding.titleBar.title?.toString().orEmpty()
+        attachExpressiveFloatingBottomBar(
+            titleBar = binding.titleBar,
+            contentRoot = binding.root,
+            fab = { height ->
+                ExpressiveCircularFab(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = getString(R.string.debug),
+                    size = height,
+                    onClick = { runDebug() },
+                )
+            },
+        ) {
+            ExpressiveCapsuleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = getString(R.string.back),
+                onClick = { finish() },
+            )
+            Text(
+                text = barTitle,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             val loaded = intent.getStringExtra(EXTRA_ID)?.let(AutoTask::get)
             withContext(Dispatchers.Main) {

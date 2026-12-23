@@ -25,10 +25,24 @@ import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.compose.components.ExpressiveManageListScreen
+import io.legado.app.ui.compose.components.ManageListItemUi
+import io.legado.app.ui.compose.components.ManageOverlayAction
+import io.legado.app.ui.compose.theme.LegadoExpressiveTheme
+import io.legado.app.utils.getPrefBoolean
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,14 +53,125 @@ class RuleSubActivity : BaseActivity<ActivityRuleSubBinding>(),
     RuleSubAdapter.Callback {
 
     override val binding by viewBinding(ActivityRuleSubBinding::inflate)
+    private var useExpressiveUi = false
+
+    override fun usesComposeContentView(): Boolean = AppConfig.isThumbFirstBookshelf
+
+    private val expressiveSubs = MutableStateFlow<List<RuleSub>>(emptyList())
+    private val expressiveSearchQuery = MutableStateFlow("")
+    private val expressiveSelectedIds = MutableStateFlow<Set<String>>(emptySet())
     private val adapter by lazy { RuleSubAdapter(this, this) }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        useExpressiveUi = AppConfig.isThumbFirstBookshelf
+        if (useExpressiveUi) {
+            setupExpressiveUi()
+            initData()
+            return
+        }
         initView()
         initData()
     }
 
+    private fun setupExpressiveUi() {
+        val isLeftHanded = getPrefBoolean("thumbFirstLeftHanded", false)
+        val amoledPureBlack = getPrefBoolean("thumbFirstAmoledBlack", false)
+        setContentView(
+            ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setContent {
+                    val subs by expressiveSubs.collectAsStateWithLifecycle()
+                    val query by expressiveSearchQuery.collectAsStateWithLifecycle()
+                    val selectedIds by expressiveSelectedIds.collectAsStateWithLifecycle()
+                    val filtered = if (query.isBlank()) {
+                        subs
+                    } else {
+                        subs.filter {
+                            it.name.contains(query, ignoreCase = true) ||
+                                it.url.contains(query, ignoreCase = true)
+                        }
+                    }
+                    val uiItems = filtered.map { sub ->
+                        ManageListItemUi(
+                            id = sub.id.toString(),
+                            title = sub.name.ifBlank { sub.url },
+                            subtitle = sub.url,
+                            badge = when (sub.type) {
+                                0 -> getString(R.string.book_source)
+                                1 -> getString(R.string.rss_source)
+                                2 -> getString(R.string.replace_purify)
+                                else -> ""
+                            },
+                        )
+                    }
+                    val subById = filtered.associateBy { it.id.toString() }
+                    val selectedSubs = { filtered.filter { it.id.toString() in selectedIds } }
+
+                    LegadoExpressiveTheme(amoledPureBlack = amoledPureBlack) {
+                        ExpressiveManageListScreen(
+                            title = getString(R.string.rule_subscription),
+                            items = uiItems,
+                            selectedIds = selectedIds,
+                            isLeftHanded = isLeftHanded,
+                            searchQuery = query,
+                            onSearchQueryChange = { q ->
+                                expressiveSearchQuery.value = q
+                                expressiveSelectedIds.value = emptySet()
+                            },
+                            onBack = { finish() },
+                            onAddClick = {
+                                lifecycleScope.launch(IO) {
+                                    val order = appDb.ruleSubDao.maxOrder + 1
+                                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        editSubscription(RuleSub(customOrder = order))
+                                    }
+                                }
+                            },
+                            onItemClick = { item -> subById[item.id]?.let(::openSubscription) },
+                            onToggleSelect = { id ->
+                                expressiveSelectedIds.update { cur -> if (id in cur) cur - id else cur + id }
+                            },
+                            onSelectAll = {
+                                expressiveSelectedIds.value = filtered.map { it.id.toString() }.toSet()
+                            },
+                            onInvertSelection = {
+                                val allIds = filtered.map { it.id.toString() }.toSet()
+                                expressiveSelectedIds.update { cur -> allIds - cur }
+                            },
+                            onClearSelection = { expressiveSelectedIds.value = emptySet() },
+                            onEditItem = { item -> subById[item.id]?.let(::editSubscription) },
+                            itemMenuActions = listOf(
+                                ManageOverlayAction("delete", getString(R.string.delete), Icons.Rounded.DeleteOutline, isDestructive = true),
+                            ),
+                            onItemMenuAction = { item, actionId ->
+                                val sub = subById[item.id] ?: return@ExpressiveManageListScreen
+                                if (actionId == "delete") {
+                                    delSubscription(sub)
+                                }
+                            },
+                            onBatchDelete = {
+                                val picked = selectedSubs()
+                                if (picked.isNotEmpty()) {
+                                    alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
+                                        yesButton {
+                                            lifecycleScope.launch(IO) {
+                                                appDb.ruleSubDao.delete(*picked.toTypedArray())
+                                            }
+                                            expressiveSelectedIds.value = emptySet()
+                                        }
+                                        noButton()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (useExpressiveUi) return false
         menuInflater.inflate(R.menu.source_subscription, menu)
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -74,8 +199,12 @@ class RuleSubActivity : BaseActivity<ActivityRuleSubBinding>(),
             appDb.ruleSubDao.flowAll().catch {
                 AppLog.put("规则订阅界面获取数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect {
-                binding.tvEmptyMsg.isGone = it.isNotEmpty()
-                adapter.setItems(it)
+                if (useExpressiveUi) {
+                    expressiveSubs.value = it
+                } else {
+                    binding.tvEmptyMsg.isGone = it.isNotEmpty()
+                    adapter.setItems(it)
+                }
             }
         }
     }

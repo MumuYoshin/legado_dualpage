@@ -30,6 +30,17 @@ import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import io.legado.app.ui.compose.components.ExpressiveCapsuleIconButton
+import io.legado.app.ui.compose.components.ExpressiveCircularFab
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -83,6 +94,45 @@ class ReplaceEditActivity :
         onBackPressedDispatcher.addCallback(this) { finish() }
         softKeyboardTool.attachToWindow(window)
         initView()
+        val barTitle = binding.titleBar.title?.toString().orEmpty()
+        attachExpressiveFloatingBottomBar(
+            titleBar = binding.titleBar,
+            contentRoot = binding.rootView,
+            fab = { height ->
+                ExpressiveCircularFab(
+                    icon = Icons.Rounded.Check,
+                    contentDescription = getString(R.string.ok),
+                    size = height,
+                    onClick = {
+                        val rule = getReplaceRule()
+                        viewModel.save(rule) {
+                            viewModel.saveSample(rule.id, binding.etPreviewInput.text.toString())
+                            setResult(RESULT_OK)
+                            saved = true
+                            finish()
+                        }
+                    },
+                )
+            },
+        ) {
+            ExpressiveCapsuleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = getString(R.string.back),
+                onClick = { finish() },
+            )
+            Text(
+                text = barTitle,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ExpressiveCapsuleIconButton(
+                icon = Icons.Rounded.Fullscreen,
+                contentDescription = getString(R.string.edit),
+                onClick = { onFullEditClicked() },
+            )
+        }
         viewModel.initData(intent) {
             originalRule = it.copy()
             originalSample = ReplacePreview.normalizeSample(it.previewText ?: viewModel.sampleFor(it.id))

@@ -104,6 +104,10 @@ import kotlinx.coroutines.Dispatchers.IO
 import java.lang.ref.WeakReference
 import splitties.systemservices.powerManager
 import java.net.URLDecoder
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
+import io.legado.app.ui.compose.components.attachExpressiveFloatingBottomBar
 import androidx.core.graphics.createBitmap
 
 internal fun shouldPreserveRssArticleOnRefresh(
@@ -184,6 +188,57 @@ class ReadRssActivity :
         initWebView()
         initLiveData()
         viewModel.initData(intent)
+        if (AppConfig.isThumbFirstBookshelf) {
+            attachExpressiveFloatingBottomBar(
+                titleBar = binding.titleBar,
+                contentRoot = binding.webViewContainer,
+                fab = { hubHeight ->
+                    io.legado.app.ui.compose.components.ExpressiveHubFab(
+                        icon = androidx.compose.material.icons.Icons.Rounded.Refresh,
+                        contentDescription = getString(R.string.refresh),
+                        size = hubHeight,
+                        onClick = { refresh() },
+                    )
+                },
+            ) {
+                io.legado.app.ui.compose.components.ExpressiveBottomBackButton(
+                    onClick = { onBackPressedDispatcher.onBackPressed() },
+                    contentDescription = getString(R.string.back),
+                )
+                androidx.compose.material3.Text(
+                    text = viewModel.rssArticle?.title ?: binding.titleBar.title?.toString() ?: getString(R.string.rss),
+                    style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = androidx.compose.ui.Modifier.weight(1f),
+                )
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        viewModel.rssArticle?.let {
+                            showDialogFragment(RssFavoritesDialog(it))
+                        }
+                    },
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Star,
+                        contentDescription = getString(R.string.favorite),
+                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        currentPageUrl?.let { openUrl(it) }
+                    },
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.OpenInBrowser,
+                        contentDescription = getString(R.string.open_in_browser),
+                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         currentWebView.clearHistory()
         onBackPressedDispatcher.addCallback(this) {
             if (binding.customWebView.size > 0) { //关闭全屏

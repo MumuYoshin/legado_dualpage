@@ -7,18 +7,18 @@ package io.legado.app.ui.compose
 object ExpressiveUiPolicy {
     const val BOOKSHELF_STYLE_THUMB_FIRST = 2
 
-    fun isThumbFirstBookshelf(bookGroupStyle: Int): Boolean =
-        bookGroupStyle == BOOKSHELF_STYLE_THUMB_FIRST
+    /**
+     * Thumb-First Expressive UI is now the sole primary UI; legacy XML bookshelf styles
+     * have been retired.
+     */
+    fun isThumbFirstBookshelf(@Suppress("UNUSED_PARAMETER") bookGroupStyle: Int): Boolean = true
 
     /**
-     * Resolves whether the Reader Compose overlays (Typography / TOC) are enabled.
-     *
-     * When [explicitPreference] is `null` (user has never toggled the dedicated reader
-     * overlay switch), it defaults to following [bookGroupStyle] for backward compatibility
-     * with existing Thumb-First bookshelf users.
+     * Compose reader overlays are now the sole reader UI; legacy XML ReadMenu/SearchMenu
+     * have been retired.
      */
     fun isComposeReaderOverlayEnabled(
-        bookGroupStyle: Int,
-        explicitPreference: Boolean?,
-    ): Boolean = explicitPreference ?: isThumbFirstBookshelf(bookGroupStyle)
+        @Suppress("UNUSED_PARAMETER") bookGroupStyle: Int,
+        @Suppress("UNUSED_PARAMETER") explicitPreference: Boolean?,
+    ): Boolean = true
 }
